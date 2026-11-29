@@ -10,6 +10,9 @@
 Description=Trace a kernel without pd_ignore_unused or clk_ignore_unused
 ConditionKernelCommandLine=|!pd_ignore_unused
 ConditionKernelCommandLine=|!clk_ignore_unused
+# Not armed is a skip, not a failure: a kernel that drops a flag for good
+# must not leave a failed unit on every boot.
+ConditionPathExists=/var/lib/s2idle/nopd-armed
 
 [Service]
 Type=oneshot
