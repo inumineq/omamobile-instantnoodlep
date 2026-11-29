@@ -3,7 +3,8 @@
 
 Status: packaged (device package 0.0.10). On-device run 2026-11-27 on the
 daily typec kernel, helper and units installed by hand: T1, T2, T3, T5 and
-T6 passed; T4 (RAM boot) is still open. T5 found that a boot-time save before
+T6 passed; T4 passed 2026-11-29 (three RAM boots, clock set at ~5.7-6.0 s,
+before NTP). T5 found that a boot-time save before
 the first NTP sync stored a stale offset; save now waits for timesyncd.
 
 ## 1. Problem
