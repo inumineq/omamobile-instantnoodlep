@@ -54,6 +54,9 @@ name, never copy them in.
 | `~/android/build/k1`, `k2`, `k2-full`, `k2-patches`, `k2-d1*` | K1/K2 build outputs and the K2 D1 baseline |
 | `~/android/build/k3-clean`, `k3-clean-boot`, `k3-combo`, `k3-combo-ram`, `k3-daily`, `k3-daily-ram`, `k3-panel*`, `k3-touch` | K3 builds and RAM-boot images |
 | `~/android/build/k3-slim`, `k3-slim-ram` | Slim K3 build and its RAM-boot image (KERNEL-SIZE) |
+| `~/android/build/k3-daily2-qce-gmu-typec` | Daily kernel on `boot_b` (`boot-daily2-qce-gmu-typec.img`, `ce752094…`) |
+| `~/android/build/k3-daily2-qce-gmu` | Rollback image `boot-daily2-qce-gmu.img` (`c431ddb9…`) and its modules |
+| `~/android/build/k3-req23` | Daily without `clk_ignore_unused` (`boot-typec-noclk.img`) and the mkbootimg args |
 | `~/android/build/m1b`, `b5-<date>` | Slot B images; B5 GPT reads and sectors |
 | `~/android/build/dtbo-neutral` | The rejected neutral dtbo image and checksums |
 | `~/android/build/p3`, `ufdt`, `sink`, `qabl` | Offline dtbo/overlay work, ABL source reading |

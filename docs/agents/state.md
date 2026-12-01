@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # State: where the port stands now
 
-Last updated: 2026-11-18 afternoon (morning session: RAM tests of slim features, packages 0.0.6/1.2/0.1.3 installed, module-tree loss found and fixed), claude on omabook.
+Last updated: 2026-12-02, claude on omabook: "The phone right now" rewritten for the daily2 typec kernel on `boot_b`; the rest of this page is from 2026-11-18 and partly stale.
 
 The one page an agent reads first. Keep it short and current: it is
 overwritten, not appended to. History goes to `device/instantnoodlep/NOTES.md`
@@ -43,21 +43,31 @@ of it from `origin/main` plus the pushed branches.
 
 ## The phone right now
 
-- [V] Daily K3 on `boot_b` again boots in ~9 s with Wi-Fi after its module tree was restored and pinned in `/usr/lib/modules/.omamobile-pinned`; upstream `omamobile-modules-cleanup` had deleted it at 09:10 (learning 2026-11-18 pin). Packages: device 0.0.6-1, shell 0.2.133-1.2, settings 0.1.3-1 (unsigned, `pacman -U`).
-
-- [V] Slot B active, successful, stock `dtbo_b`
-  (B5 redone after the second dtbo try). The Arch root on `userdata`
-  survived both slot-A fallbacks.
-- [V] Rootfs carries Mesa 26.2.4-1.5 (freedreno + Turnip) from
-  `inumineq/gpu-mesa-freedreno` and its env.d switch; rollback files in
-  `/root/mesa-freedreno/rollback` on the phone.
-- [V] `boot_b` holds daily K3 (`-g78f38a2acc99`, modules on the rootfs), B5 set
-  2026-11-17 22:10: boots straight into Hyprland on the GPU with Wi-Fi.
-  Rollback: combo `~/android/build/k3-combo-ram/boot-r3-gpu.img`, then B5.
-- [V] The phone does not charge under our kernels (USB holds it at 0 mA; daily has the bq27411 gauge, no charger driver) [V: POWER-M5-PLAN §7.3].
+- [V] `boot_b` holds the daily2 typec kernel `7.3.0-rc6-instantnoodlep-k3-daily2-qce-gmu-typec`:
+  `~/android/build/k3-daily2-qce-gmu-typec/boot-daily2-qce-gmu-typec.img`
+  (sha256 `ce752094…`), B5 set. USB-C works in both plug orientations, the
+  gadget returns after suspend.
+- [V] Rollback image: `~/android/build/k3-daily2-qce-gmu/boot-daily2-qce-gmu.img`
+  (sha256 `c431ddb9…`, modules tarball in the same directory). After any
+  flash of `boot_b`, rerun B5 (`tools/instantnoodlep-slot-b-mark`), or the
+  bootloader falls back to slot A and the recovery language picker.
+  The combo image (`k3-combo-ram/boot-r3-gpu.img`) is no longer the rollback.
+- [V] `~/android/build/k3-req23/boot-typec-noclk.img` (`fa1a2d09…`) is the
+  daily kernel, dtb and ramdisk with only `clk_ignore_unused` dropped from
+  the cmdline; it booted fully in RAM on 2026-11-29 (USB, display, Wi-Fi,
+  haptics) and ran 20 h stable. Dropping the flag from daily is a planned
+  cmdline-only change (power program).
+- [V] Fastboot boots freeze in the bootloader ("fastboot with glitch", no
+  kernel text) when the cable is in during the reboot; the kernel never
+  started, so those freezes say nothing about the image under test.
+- [V] Device package on the phone: 0.0.7 plus the RTC offset helper and units
+  from #151 installed by hand; `main` is at 0.0.10 (#153 Wi-Fi power save
+  0.0.9, #151 RTC offset 0.0.10).
 - [V] Stays off only with the USB cable out (`off-mode-charge:1`;
-  learning `l-838f7998`).
-- [V] Network: Wi-Fi under daily (NTP); USB SSH as before. UFW blocks SSH on `wlp1s0`.
+  learning `l-838f7998`). Forced restart is Power + Volume Up (logind ignores
+  the power key); fastboot is Power + Volume Up + Volume Down.
+- [V] Network: Wi-Fi under daily (NTP); USB SSH at `172.16.42.1`. UFW blocks
+  SSH on `wlp1s0`.
 
 ## Running workers
 
