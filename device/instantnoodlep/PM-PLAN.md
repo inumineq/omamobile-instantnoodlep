@@ -553,3 +553,80 @@ alarm accuracy; USB wake; WoWLAN; PCIe/MHI wake; modem ring/SMS/call delivery;
 Hall/slider events; gauge units/averaging; idle current conditions; thermal
 behavior during repeated resume. No claim of successful handset suspend or
 all-day battery is made by this plan.
+
+## 6. Gate: drop `clk_ignore_unused` from the daily command line
+
+What changes. `VENDOR_CMDLINE` in `device.conf` and `ROOT_CMDLINE` in
+`tools/build-instantnoodlep-probe` lose `clk_ignore_unused`. The kernel then
+turns off every clock that no driver has claimed, 4 s into boot.
+`pd_ignore_unused` stays. The RAM probe command line (`CMDLINE`, initramfs
+only) is not changed here.
+
+Why. The flag hides missing clock ownership and keeps clocks on that nothing
+uses; upstream device trees are expected to boot without it. It is also the
+first of the two flags that stand between this port and SoC low-power states.
+
+Evidence so far, on the daily kernel (`k3-daily2-qce-gmu-typec`), same
+kernel, device tree and ramdisk as `boot_b`, only the flag dropped, booted
+from RAM. [V, coordinator's reports 2026-11-29 to 2026-11-30]
+
+- Booted fully in one run: `clk: Disabling unused clocks` at 4.00 s, USB
+  gadget up at 4.01 s, SSH after 15 s, display and Wi-Fi working. Two control
+  boots of the unchanged daily image in the same session behaved the same.
+- Ran 20 h 46 min without a problem.
+- Touch, Bluetooth on and off, three screen off and on cycles and the
+  vibration motor work as on the daily. Sound is not tested; the daily has
+  none yet.
+- 198 of 540 clocks are enabled.
+- The display PLL lock errors and the "already disabled" clock warning at 4 s
+  are in every boot of the daily with the flag too, so they do not come from
+  this change.
+- `cxsd` and `aosd` counts stay 0. The change alone does not give SoC sleep.
+
+Not measured yet: one suspend and resume, and the idle current with the
+screen off and the cable out. Both are step G1 below.
+
+Limits. One boot and one long run. Earlier test images without the flag were
+built on the previous daily kernel and gave mixed USB results that were never
+explained; that kernel is no longer used. Clocks used only by hardware that
+has no driver yet (sound, camera, modem data path) are now off until a driver
+claims them; a later driver that relied on the bootloader's state will show
+it here first.
+
+### Gated runbook (owner, through the coordinator)
+
+The image is the daily's kernel, device tree and ramdisk with the command
+line `console=tty0 panic=10 pd_ignore_unused printk.devkmsg=on
+systemd.watchdog_sec=20 systemd.debug_shell=ttyGS0`. Record its sha256 in the
+request. `fastboot getvar` for `current-slot`, `slot-successful:b`,
+`slot-unbootable:b` and `slot-retry-count:b` is read before every step.
+
+G1. RAM boot, nothing written: `fastboot boot <image>`.
+  Expect: kernel text on the screen, then the lock screen; USB gadget within
+  10 s; `grep -c clk_ignore_unused /proc/cmdline` prints 0.
+  Then, cable out and over Wi-Fi SSH:
+  `tools/instantnoodlep-power-baseline --part b` (300 s of rest, 12 samples,
+  `iw dev <wlan> get power_save` says `on` first), and one suspend of about
+  60 s with the sleep step used on 2026-11-25, reading the `aosd`, `cxsd` and
+  `ddr` counts before and after.
+  Expect: the tool does not say "NOT a floor"; the phone resumes.
+  Stop: no kernel text (that is the bootloader freeze seen with the cable in,
+  not a result; restart without the cable and repeat once); no USB gadget
+  within 60 s; no resume within 120 s of the planned wake-up; a median idle
+  current more than 10 mA above the daily's in the same session.
+  Rollback: hold the power key; the daily starts from `boot_b`.
+
+G2. Flash, only after G1 passed and with the owner's explicit go for this
+  step: `fastboot flash boot_b <image>`, then mark slot B successful again
+  with `tools/instantnoodlep-slot-b-mark` as after every flash of `boot_b`,
+  then `fastboot reboot` with the cable out.
+  Expect: the same checks as G1 from flash; `slot-successful:b yes` after
+  the mark.
+  Stop: any G1 stop condition, or `current-slot` is not `b`.
+  Rollback: `fastboot flash boot_b` with the previous daily image (the
+  unchanged typec daily, sha256 recorded in the request), mark slot B
+  successful again, restart. Never slot A, never `super`.
+
+G3. Seven days of normal use on the flashed image.
+  Stop: a device that worked on the daily stops working, or the phone no
+  longer wakes. Run the G2 rollback and note which device.
