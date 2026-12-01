@@ -65,3 +65,14 @@ name, never copy them in.
 | `~/android/build/firmware` | Firmware split from the owner's OTA (never in git, rule 8) |
 | `~/android/build/logs` | Build and boot logs |
 | `~/android/reference/instantnoodlep` | Stock OTA images (rollback source, e.g. `images/dtbo.img`) |
+
+Since 2026-12-02 the full kernel build directories in `~/android/build`
+(k1, k2-full, k3-touch, k3-panel, k3-clean, k3-combo, k3-power*, k3-daily,
+k3-audio-p1, k3-misc, k3-slim*, `k3-sensors-20261117/kernel`, `k3-kona/build`)
+are stripped in place: they keep `.config`, `include/config/kernel.release`,
+`arch/arm64/boot/Image(.gz)`, the instantnoodlep dtb, `System.map`, the
+modules tarball (`k3-slim` got one from its tree), images and root-level logs.
+They can no longer be rebuilt incrementally; rebuild from the kernel branch.
+`m2/root.img`, `rootfs17/`, `l-k3-ship/`, `firmware/lf/` and the unpacked OTA
+`payload.bin` are gone (duplicates). Manifest and backup: the owner's private
+`~/claude/android-oprydning/` and omaserver.
