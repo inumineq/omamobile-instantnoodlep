@@ -648,7 +648,8 @@ G1. RAM boot, nothing written: `fastboot boot boot-typec-noclk.img`.
   within 60 s; no answer within 180 s of starting the suspend; `rc` not 0;
   the idle current stop above.
 
-  Rollback: hold the power key until the phone restarts; the daily starts
+  Rollback: hold Power + Volume Up until the phone restarts (the power key
+  alone is ignored on this phone); the daily starts
   from `boot_b`. Nothing was written.
 
 G2. Flash, only after G1 passed and with the owner's explicit go for this
