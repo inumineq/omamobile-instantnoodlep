@@ -611,9 +611,18 @@ G1. RAM boot, nothing written: `fastboot boot boot-typec-noclk.img`.
   Idle current, cable out, over Wi-Fi SSH. First on the daily before the RAM
   boot, then on the RAM-booted image, same place and same access point:
 
+  The tool is not part of the device package. Copy it once from a checkout
+  of this repository on the laptop, with `PHONE` as the phone's address:
+
+  ```sh
+  scp tools/instantnoodlep-power-baseline root@PHONE:/root/
+  ```
+
+  Then on the phone, as root:
+
   ```sh
   iw dev wlp1s0 get power_save
-  tools/instantnoodlep-power-baseline --part b --settle 300 --samples 12 --interval 15
+  /root/instantnoodlep-power-baseline --part b --settle 300 --samples 12 --interval 15
   ```
 
   Expect: `Power save: on`; the tool does not say "NOT a floor"; the median
