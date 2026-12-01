@@ -140,7 +140,7 @@ V=nopd      # or: V=noclk
 
 4. **Restart into the daily kernel** with the cable out: three restarts with
    the cable in hung in the bootloader after the first `nopd` run.
-   [V, coordinator] Hold the power key until the phone restarts. Plug the
+   [V, coordinator] Hold Power + Volume Up until the phone restarts (the power key alone is ignored). Plug the
    cable in after the lock screen shows. Read back over USB SSH (set `V` on
    the phone as on the laptop):
 
