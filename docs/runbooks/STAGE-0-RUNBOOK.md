@@ -255,7 +255,7 @@ fastboot devices
   `fastboot devices` (private, do not paste it).
 - **Stop:** no device after 30 s. Check the cable. On Linux, check the udev
   rules from android-tools / `android-udev`.
-- **Rollback:** `fastboot reboot`, or hold Power for about 10 s; stock boots.
+- **Rollback:** `fastboot reboot`, or hold Power + Volume Up for 10-30 s; stock boots.
 
 ### B2. getvar all
 
