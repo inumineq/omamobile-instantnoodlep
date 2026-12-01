@@ -595,38 +595,79 @@ it here first.
 
 ### Gated runbook (owner, through the coordinator)
 
-The image is the daily's kernel, device tree and ramdisk with the command
-line `console=tty0 panic=10 pd_ignore_unused printk.devkmsg=on
-systemd.watchdog_sec=20 systemd.debug_shell=ttyGS0`. Record its sha256 in the
-request. `fastboot getvar` for `current-slot`, `slot-successful:b`,
+The image is the coordinator's `boot-typec-noclk.img` (sha256 `fa1a2d09…`,
+`docs/agents/state.md`): the daily's kernel, device tree and ramdisk, with
+the daily's command line minus `clk_ignore_unused`. The rollback image is
+the unchanged typec daily that is on `boot_b` now (sha256 `ce752094…`). Both
+full hashes go into the request and are checked with `sha256sum` before
+use. `fastboot getvar` for `current-slot`, `slot-successful:b`,
 `slot-unbootable:b` and `slot-retry-count:b` is read before every step.
 
-G1. RAM boot, nothing written: `fastboot boot <image>`.
+G1. RAM boot, nothing written: `fastboot boot boot-typec-noclk.img`.
+
   Expect: kernel text on the screen, then the lock screen; USB gadget within
   10 s; `grep -c clk_ignore_unused /proc/cmdline` prints 0.
-  Then, cable out and over Wi-Fi SSH:
-  `tools/instantnoodlep-power-baseline --part b` (300 s of rest, 12 samples,
-  `iw dev <wlan> get power_save` says `on` first), and one suspend of about
-  60 s with the sleep step used on 2026-11-25, reading the `aosd`, `cxsd` and
-  `ddr` counts before and after.
-  Expect: the tool does not say "NOT a floor"; the phone resumes.
+
+  Idle current, cable out, over Wi-Fi SSH. First on the daily before the RAM
+  boot, then on the RAM-booted image, same place and same access point:
+
+  ```sh
+  iw dev wlp1s0 get power_save
+  tools/instantnoodlep-power-baseline --part b --settle 300 --samples 12 --interval 15
+  ```
+
+  Expect: `Power save: on`; the tool does not say "NOT a floor"; the median
+  on the image is not more than 20 mA above the daily's. Single samples
+  spread by 13 to 17 mA within one run (`DEVICE-PACKAGE-PLAN.md`, Wi-Fi
+  power save gate), so a smaller difference means nothing. If it is more than
+  20 mA, measure both once more before treating it as a stop.
+
+  One suspend, cable out, as root on the phone, started so that it survives
+  the SSH session:
+
+  ```sh
+  modprobe -a rtc-pm8xxx qcom_stats
+  nohup sh -c 'grep -H Count /sys/kernel/debug/qcom_stats/aosd /sys/kernel/debug/qcom_stats/cxsd /sys/kernel/debug/qcom_stats/ddr; rtcwake -m freeze -s 60; echo rc=$?; grep -H Count /sys/kernel/debug/qcom_stats/aosd /sys/kernel/debug/qcom_stats/cxsd /sys/kernel/debug/qcom_stats/ddr' >/root/g1-suspend.txt 2>&1 &
+  ```
+
+  Expect: after about 70 s the phone answers again and
+  `/root/g1-suspend.txt` ends with `rc=0` and a second set of counts. The
+  counts are recorded; 0 is not a failure of this gate.
+
   Stop: no kernel text (that is the bootloader freeze seen with the cable in,
   not a result; restart without the cable and repeat once); no USB gadget
-  within 60 s; no resume within 120 s of the planned wake-up; a median idle
-  current more than 10 mA above the daily's in the same session.
-  Rollback: hold the power key; the daily starts from `boot_b`.
+  within 60 s; no answer within 180 s of starting the suspend; `rc` not 0;
+  the idle current stop above.
+
+  Rollback: hold the power key until the phone restarts; the daily starts
+  from `boot_b`. Nothing was written.
 
 G2. Flash, only after G1 passed and with the owner's explicit go for this
-  step: `fastboot flash boot_b <image>`, then mark slot B successful again
-  with `tools/instantnoodlep-slot-b-mark` as after every flash of `boot_b`,
-  then `fastboot reboot` with the cable out.
-  Expect: the same checks as G1 from flash; `slot-successful:b yes` after
-  the mark.
-  Stop: any G1 stop condition, or `current-slot` is not `b`.
-  Rollback: `fastboot flash boot_b` with the previous daily image (the
-  unchanged typec daily, sha256 recorded in the request), mark slot B
-  successful again, restart. Never slot A, never `super`.
+  step: `fastboot flash boot_b boot-typec-noclk.img`, then mark slot B
+  successful again with `tools/instantnoodlep-slot-b-mark` as after every
+  flash of `boot_b`, then `fastboot reboot` with the cable out.
+
+  Expect: the G1 boot checks, now from flash; `slot-successful:b yes` and
+  `slot-unbootable:b no` after the mark.
+
+  Stop: any G1 boot stop condition, or `current-slot` is not `b`.
+
+  Rollback: `fastboot flash boot_b` with the rollback image named above,
+  mark slot B successful again, `fastboot reboot`. Never slot A, never
+  `super`.
 
 G3. Seven days of normal use on the flashed image.
-  Stop: a device that worked on the daily stops working, or the phone no
-  longer wakes. Run the G2 rollback and note which device.
+
+  Expect, checked by the owner at the end: touch, display, Wi-Fi, Bluetooth,
+  vibration, charging from a wall charger and from the laptop, USB network
+  to the laptop, and suspend by the power key all work as before the flash;
+  `journalctl -k -p err` shows no line that the daily did not have.
+
+  Stop, at any time: one of those stops working, the phone no longer wakes,
+  or it restarts on its own.
+
+  Rollback: the G2 rollback, in full. Note which device failed, because that
+  device needs a clock the kernel was not told about.
+
+  The gate is passed when seven days end without a stop. Then this PR's
+  package may be built and `docs/agents/state.md` updated.
