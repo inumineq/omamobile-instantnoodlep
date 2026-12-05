@@ -86,11 +86,38 @@ cp -a -- "$clean" "$extras"
 mkdir -p "$extras/etc/systemd/system/default.target.wants"
 ln -s /usr/lib/systemd/system/omamobile-instantnoodlep-charger.service \
   "$extras/etc/systemd/system/default.target.wants/charger.service"
-touch "$extras/usr/lib/systemd/network/unowned.conf" "$extras/usr/lib/OUTSIDE_SCOPE"
+touch "$extras/usr/lib/systemd/network/unowned.conf"
+hand_paths=(
+  etc/omamobile-ufs-rw
+  usr/lib/modules/.omamobile-pinned
+  usr/lib/modules/fixture/extra/modules.dep
+  usr/lib/firmware/qca/htnv20.bin
+  etc/omamobile/firstboot.conf
+  etc/systemd/system/foo.service.d/override.conf
+  etc/udev/rules.d/99-hand.rules
+  etc/modprobe.d/hand.conf
+)
+for path in "${hand_paths[@]}"; do
+  mkdir -p "$extras/${path%/*}"
+  touch "$extras/$path"
+done
+mkdir -p "$extras/etc/ssl/certs" "$extras/usr/lib/modules/fixture" "$extras/usr/lib/udev"
+for hash in 01234567 89abcdef; do
+  ln -s ../../ca-certificates/extracted/cadir/GENERATED_CERT.pem "$extras/etc/ssl/certs/$hash.0"
+done
+touch "$extras/etc/ld.so.cache" "$extras/usr/lib/modules/fixture/modules.dep" \
+  "$extras/usr/lib/udev/hwdb.bin"
+mkdir -p "$extras/etc/systemd/system/getty.target.wants"
+ln -s /usr/lib/systemd/system/getty@.service "$extras/etc/systemd/system/getty.target.wants/getty@tty1.service"
+for unit in netctl wpa_supplicant wpa_supplicant-nl80211 iwd; do
+  ln -s "/usr/lib/systemd/system/$unit@.service" \
+    "$extras/etc/systemd/system/default.target.wants/$unit@PRIVATE_NETWORK.service"
+done
 private_dirs=(
   etc/NetworkManager/system-connections run/NetworkManager/system-connections
   etc/wpa_supplicant etc/iwd var/lib/iwd etc/wireguard
-  etc/bluetooth var/lib/bluetooth etc/ssh etc/dropbear home root var/home
+  etc/bluetooth var/lib/bluetooth etc/ssh etc/dropbear etc/netctl etc/connman
+  var/lib/connman var/lib/NetworkManager home root var/home
 )
 for path in "${private_dirs[@]}"; do
   mkdir -p "$extras/$path"
@@ -102,17 +129,46 @@ touch "$extras/etc/machine-id" "$extras/var/lib/dbus/machine-id"
 run_drift "$scratch/extras-report" "$extras"
 grep -Fxq 'DRIFT unowned /usr/lib/systemd/network/unowned.conf' "$scratch/extras-report"
 grep -Fxq 'Enabled link /etc/systemd/system/default.target.wants/charger.service' "$scratch/extras-report"
-grep -Fq 'Unowned scope excludes all other paths' "$scratch/extras-report"
-if grep -Eq 'PRIVATE_FIXTURE_NAME|OUTSIDE_SCOPE' "$scratch/extras-report"; then
-  fail 'private name or out-of-scope path reached the report'
+grep -Fq 'Other paths and directory symlink targets are outside' "$scratch/extras-report"
+for path in "${hand_paths[@]}"; do
+  grep -Fxq "DRIFT unowned /$path" "$scratch/extras-report" || fail "missing hand-placed file $path"
+done
+grep -Fxq "DRIFT unowned generated /etc/ssl/certs (count: 2)" "$scratch/extras-report"
+for label in etc/machine-id etc/ld.so.cache 'usr/lib/modules (depmod indexes)' \
+  usr/lib/udev/hwdb.bin 'etc/systemd/system (standard enablement links)'; do
+  grep -Fxq "DRIFT unowned generated /$label (count: 1)" "$scratch/extras-report" ||
+    fail "missing generated aggregate for $label"
+done
+for unit in netctl wpa_supplicant wpa_supplicant-nl80211 iwd; do
+  grep -Fxq "Enabled template $unit@.service (count: 1, names withheld)" "$scratch/extras-report"
+  grep -Fxq "DRIFT unowned $unit@.service (count: 1, names withheld)" "$scratch/extras-report"
+done
+if grep -Eq 'PRIVATE_FIXTURE_NAME|PRIVATE_NETWORK|GENERATED_CERT|01234567\.0|89abcdef\.0|fixture/modules\.dep' "$scratch/extras-report"; then
+  fail 'private name or generated filename reached the report'
 fi
-for path in "${private_dirs[@]}" etc/machine-id var/lib/dbus/machine-id; do
+for path in "${private_dirs[@]}" var/lib/dbus/machine-id; do
   grep -Fxq "DRIFT unowned /$path (count: 1, names withheld)" "$scratch/extras-report" ||
     fail "missing aggregate for $path"
 done
 run_drift "$scratch/repeated-report" "$extras"
 cmp -s "$scratch/extras-report" "$scratch/repeated-report" || fail 'report changed between runs'
-printf 'ok - limited ownership scan, sensitive counts and byte-identical repeat\n'
+printf 'ok - recursive ownership scan, sensitive and generated counts, byte-identical repeat\n'
+
+alias_root=$scratch/alias-root
+cp -a -- "$clean" "$alias_root"
+nm=$alias_root/etc/NetworkManager
+mv -- "$nm/conf.d" "$nm/system-connections"
+ln -s system-connections "$nm/conf.d"
+touch "$nm/system-connections/PRIVATE_ALIAS_NAME.conf"
+# Force a payload mismatch reached through the alias, in addition to the
+# unowned file in the canonical directory.
+printf '\n# Local edit\n' >> "$nm/system-connections/zz-omamobile-instantnoodlep-wifi-powersave.conf"
+run_drift "$scratch/alias-report" "$alias_root"
+grep -Fxq 'DRIFT changed /etc/NetworkManager/system-connections (count: 1, names withheld)' "$scratch/alias-report"
+if grep -Eq 'PRIVATE_ALIAS_NAME|zz-omamobile-instantnoodlep-wifi-powersave' "$scratch/alias-report"; then
+  fail 'sensitive filename visible through a directory alias'
+fi
+printf 'ok - symlinked payload directory uses the canonical privacy classification\n'
 
 if (( EUID != 0 )); then
   blocked=usr/share/omamobile/instantnoodlep-scaling

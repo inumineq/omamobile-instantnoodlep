@@ -29,7 +29,55 @@ redacted_paths() {
     etc/NetworkManager/system-connections run/NetworkManager/system-connections \
     etc/wpa_supplicant etc/iwd var/lib/iwd etc/wireguard \
     etc/bluetooth var/lib/bluetooth etc/ssh etc/dropbear \
-    etc/machine-id var/lib/dbus/machine-id home root var/home
+    etc/netctl etc/connman var/lib/connman var/lib/NetworkManager \
+    var/lib/dbus/machine-id home root var/home
+}
+
+# Arch package hooks and boot/setup tools generate these outputs. The left
+# column is a shell pattern, the right column is the stable report label.
+generated_paths() {
+  printf '%s\n' \
+    'etc/ca-certificates/extracted/*|etc/ca-certificates/extracted' \
+    'etc/ssl/certs/*|etc/ssl/certs' \
+    'etc/pacman.d/gnupg/*|etc/pacman.d/gnupg' \
+    'etc/machine-id|etc/machine-id' \
+    'etc/ld.so.cache|etc/ld.so.cache' \
+    'usr/lib/locale/locale-archive|usr/lib/locale/locale-archive' \
+    'usr/lib/locale/locale-archive.tmpl|usr/lib/locale/locale-archive' \
+    'etc/fonts/conf.d/*|etc/fonts/conf.d' \
+    'usr/lib/udev/hwdb.bin|usr/lib/udev/hwdb.bin' \
+    'etc/udev/hwdb.bin|etc/udev/hwdb.bin' \
+    'usr/lib/modules/+([^/])/modules.alias|usr/lib/modules (depmod indexes)' \
+    'usr/lib/modules/+([^/])/modules.alias.bin|usr/lib/modules (depmod indexes)' \
+    'usr/lib/modules/+([^/])/modules.dep|usr/lib/modules (depmod indexes)' \
+    'usr/lib/modules/+([^/])/modules.dep.bin|usr/lib/modules (depmod indexes)' \
+    'usr/lib/modules/+([^/])/modules.devname|usr/lib/modules (depmod indexes)' \
+    'usr/lib/modules/+([^/])/modules.softdep|usr/lib/modules (depmod indexes)' \
+    'usr/lib/modules/+([^/])/modules.symbols|usr/lib/modules (depmod indexes)' \
+    'usr/lib/modules/+([^/])/modules.symbols.bin|usr/lib/modules (depmod indexes)' \
+    'usr/lib/modules/+([^/])/modules.builtin.alias.bin|usr/lib/modules (depmod indexes)' \
+    'usr/lib/modules/+([^/])/modules.builtin.bin|usr/lib/modules (depmod indexes)' \
+    'etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service|etc/systemd/system (standard enablement links)' \
+    'etc/systemd/system/getty.target.wants/getty@tty1.service|etc/systemd/system (standard enablement links)' \
+    'etc/systemd/system/multi-user.target.wants/remote-fs.target|etc/systemd/system (standard enablement links)' \
+    'etc/systemd/system/sockets.target.wants/systemd-userdbd.socket|etc/systemd/system (standard enablement links)'
+}
+
+network_template() {
+  local component template
+  local -a components
+  IFS=/ read -r -d '' -a components < <(printf '%s\0' "$1")
+  for component in "${components[@]}"; do
+    case $component in
+      netctl@*|netctl-auto@*|netctl-ifplugd@*|wpa_supplicant@*|wpa_supplicant-nl80211@*|wpa_supplicant-wired@*|iwd@*|connman@*|NetworkManager@*|wg-quick@*|openvpn-client@*|openvpn-server@*)
+        template=${component%%@*}@.service
+        [[ $component != "$template" ]] || continue
+        printf '%s' "$template"
+        return 0
+        ;;
+    esac
+  done
+  return 1
 }
 
 # Flatten mtree defaults and keep only attributes used to compare files.
@@ -68,24 +116,71 @@ read_mtree() {
 # Also runs on the SSH host. Inputs are the baseline manifest and target root.
 inspect() {
   local root path kind expected mode actual installed='' commit='unavailable' db
-  local -A owned=() device_owned=() mtree=() payload_dirs=() private_counts=()
-  local -a private_paths=()
+  local -A owned=() device_owned=() mtree=() withheld=() generated=()
+  local -a private_paths=() generated_table=()
   cd -P -- "$1" || fail 'cannot enter target root'
   root=$PWD
   shopt -s nullglob dotglob
   export LC_ALL=C
   mapfile -t private_paths < <(redacted_paths)
+  mapfile -t generated_table < <(generated_paths)
+
+  # Resolve aliases for privacy decisions, without reading or following them
+  # during the recursive inventory. Resolve parents even for missing payloads.
+  resolved_path() {
+    local resolved
+    IFS= read -r -d '' resolved < <(realpath -zm -- "$1" 2>/dev/null) || return
+    case $resolved in
+      "${root%/}/"*) printf '%s\0' "${resolved#"${root%/}/"}" ;;
+    esac
+  }
 
   record() {
-    local category=$1 subject=$2 detail=${3:-} private key
+    local category=$1 subject=$2 detail=${3:-} physical=${4:-}
+    local private key template row pattern link_target='' parent
+    if [[ -z $physical ]]; then
+      if [[ $subject == */* ]] &&
+         IFS= read -r -d '' parent < <(resolved_path "${subject%/*}"); then
+        physical=${parent:+$parent/}${subject##*/}
+      else
+        physical=$subject
+      fi
+    fi
+    if [[ -L $subject ]]; then
+      IFS= read -r -d '' link_target < <(resolved_path "$subject") || true
+    fi
     for private in "${private_paths[@]}"; do
-      if [[ $subject == "$private" || $subject == "$private/"* ]]; then
-        key="$category $private"
-        private_counts[$key]=$(( ${private_counts[$key]:-0} + 1 ))
+      if [[ $subject == "$private" || $subject == "$private/"* ||
+            $physical == "$private" || $physical == "$private/"* ||
+            $link_target == "$private" || $link_target == "$private/"* ]]; then
+        key="$category /$private"
+        withheld[$key]=$(( ${withheld[$key]:-0} + 1 ))
         return
       fi
     done
-    printf 'DRIFT %s /%q%s\n' "$category" "$subject" "$detail"
+    if [[ $subject == *@* || $physical == *@* || $link_target == *@* ]] &&
+       { template=$(network_template "$subject") || template=$(network_template "$physical") ||
+         template=$(network_template "$link_target"); }; then
+      key="$category $template"
+      withheld[$key]=$(( ${withheld[$key]:-0} + 1 ))
+      return
+    fi
+    if [[ $category == unowned ]]; then
+      for row in "${generated_table[@]}"; do
+        pattern=${row%%|*}
+        # shellcheck disable=SC2053 # Interpret the table entry as a pattern.
+        if [[ $subject == $pattern ]]; then
+          key=${row#*|}
+          generated[$key]=$(( ${generated[$key]:-0} + 1 ))
+          return
+        fi
+      done
+    fi
+    if [[ $category == enabled ]]; then
+      printf 'Enabled link /%q\n' "$subject"
+    else
+      printf 'DRIFT %s /%q%s\n' "$category" "$subject" "$detail"
+    fi
   }
 
   # Return 1 for a missing directory and 2 for an unreadable directory.
@@ -93,7 +188,7 @@ inspect() {
   directory_status() {
     local part current='' resolved
     local -a components
-    IFS=/ read -r -a components < <(printf '%s\n' "$1")
+    IFS=/ read -r -d '' -a components < <(printf '%s\0' "$1")
     for part in "${components[@]}"; do
       current=${current:+$current/}$part
       [[ -d $current ]] || return 1
@@ -106,7 +201,7 @@ inspect() {
 
   db=var/lib/pacman/local
   directory_status "$db" || fail 'cannot read the local pacman database'
-  local entry name version file_list actual_mode mtree_text attributes installed_files=''
+  local entry name version file_list mtree_text attributes installed_files=''
   local installed_entry=''
   for entry in "$db"/*; do
     [[ -d $entry ]] || continue
@@ -185,7 +280,7 @@ inspect() {
     printf 'DRIFT package-version expected %s found %s\n' "$package_version" "${installed:-absent}"
   fi
 
-  local status category reason directory candidate dependency uid gid
+  local status category reason directory dependency uid gid candidate
   local -A unreadable=()
   path=$commit_path
   if directory_status "${path%/*}" && [[ -f $path && ! -L $path && -r $path ]]; then
@@ -202,7 +297,6 @@ inspect() {
         IFS= read -r -d '' expected &&
         IFS= read -r -d '' mode; do
     directory=${path%/*}
-    case $directory in etc|etc/*|usr/lib|usr/lib/*) payload_dirs["$directory"]=1 ;; esac
     status=0
     directory_status "$directory" || status=$?
     if [[ $status == 2 ]]; then
@@ -239,45 +333,39 @@ inspect() {
     record "$category" "$path" " (attribution: $reason)"
   done < <(printf '%s\0' "${manifest[@]}")
 
-  # Visit only the immediate children of payload directories. Sensitive roots
-  # are handled separately so a payload directory cannot count them twice.
+  # Walk physical directories once, in glob order. A symlink is an entry
+  # in its own right. Its resolved path is used to classify sensitive aliases.
   printf '%s\n' \
-    'Unowned scope: immediate children of baseline payload directories in /etc and /usr/lib, plus sensitive paths as counts.' \
-    'Unowned scope excludes all other paths, including generated caches outside those directories.'
-  if (( ${#payload_dirs[@]} )); then
-    while IFS= read -r directory; do
-      status=0
-      directory_status "$directory" || status=$?
-      if [[ $status == 2 ]]; then unreadable["$directory"]=1; fi
-      [[ $status == 0 ]] || continue
-      for candidate in "$directory"/*; do
-        [[ -f $candidate || -L $candidate ]] || continue
-        for path in "${private_paths[@]}"; do
-          [[ $candidate == "$path" || $candidate == "$path/"* ]] && continue 2
-        done
-        [[ ${owned[$candidate]+yes} ]] || record unowned "$candidate"
-      done
-    done < <(printf '%s\n' "${!payload_dirs[@]}" | sort)
-  fi
-
-  scan_private() {
-    local path=$1 child
+    'Unowned scope: /etc and /usr/lib recursively, plus sensitive paths as counts.' \
+    'Other paths and directory symlink targets are outside the ownership scan.'
+  scan_unowned() {
+    local path=$1 physical=$2 child
     if [[ -L $path || -f $path ]]; then
-      [[ ${owned[$path]+yes} ]] || record unowned "$path"
+      [[ ${owned[$path]+yes} ]] || record unowned "$path" '' "$physical"
     elif [[ -d $path ]]; then
       if [[ ! -r $path || ! -x $path ]]; then
-        record unreadable "$path"
+        unreadable["$path"]=1
       else
-        for child in "$path"/*; do scan_private "$child"; done
+        for child in "$path"/*; do
+          scan_unowned "$child" "$physical/${child##*/}"
+        done
       fi
     fi
   }
-  for path in "${private_paths[@]}"; do
+  for path in etc usr/lib "${private_paths[@]}"; do
+    case $path in etc/*|usr/lib/*) continue ;; esac
     status=0
     if [[ $path == */* ]]; then directory_status "${path%/*}" || status=$?; fi
     case $status in
-      0) scan_private "$path" ;;
-      2) record unreadable "$path" ;;
+      0)
+        if [[ -L $path ]]; then
+          scan_unowned "$path" ''
+        else
+          IFS= read -r -d '' candidate < <(resolved_path "$path") || candidate=$path
+          scan_unowned "$path" "$candidate"
+        fi
+        ;;
+      2) unreadable["$path"]=1 ;;
     esac
   done
 
@@ -294,7 +382,7 @@ inspect() {
       fi
       for path in "$dependency"/*; do
         [[ -L $path ]] || continue
-        [[ $(readlink -- "$path") == /dev/null ]] || printf 'Enabled link /%q\n' "$path"
+        [[ $(readlink -- "$path") == /dev/null ]] || record enabled "$path"
       done
     done
   done
@@ -303,12 +391,20 @@ inspect() {
     while IFS= read -r -d '' directory; do record unreadable "$directory"; done \
       < <(printf '%s\0' "${!unreadable[@]}" | sort -z)
   fi
-  if (( ${#private_counts[@]} )); then
-    local key
+  local key
+  if (( ${#withheld[@]} )); then
     while IFS= read -r key; do
-      printf 'DRIFT %s /%s (count: %s, names withheld)\n' \
-        "${key%% *}" "${key#* }" "${private_counts[$key]}"
-    done < <(printf '%s\n' "${!private_counts[@]}" | sort)
+      if [[ $key == 'enabled '* ]]; then
+        printf 'Enabled template %s (count: %s, names withheld)\n' "${key#* }" "${withheld[$key]}"
+      else
+        printf 'DRIFT %s (count: %s, names withheld)\n' "$key" "${withheld[$key]}"
+      fi
+    done < <(printf '%s\n' "${!withheld[@]}" | sort)
+  fi
+  if (( ${#generated[@]} )); then
+    while IFS= read -r key; do
+      printf 'DRIFT unowned generated /%s (count: %s)\n' "$key" "${generated[$key]}"
+    done < <(printf '%s\n' "${!generated[@]}" | sort)
   fi
 }
 
@@ -363,7 +459,7 @@ if [[ -f $stage/$commit_path ]]; then baseline_stamp=present; fi
 find "$stage" \( -type f -o -type l \) -printf '%P\0' | sort -z > "$scratch/paths"
 {
   printf 'set -euo pipefail\n'
-  declare -f fail payload_hash redacted_paths read_mtree inspect
+  declare -f fail payload_hash redacted_paths generated_paths network_template read_mtree inspect
   printf 'package=%q\npackage_version=%q\nrevision=%q\nversion_path=%q\ncommit_path=%q\nbaseline_stamp=%q\n' \
     "$package" "$package_version" "$revision" "$version_path" "$commit_path" "$baseline_stamp"
   printf 'manifest=(\n'
