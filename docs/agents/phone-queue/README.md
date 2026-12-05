@@ -48,8 +48,8 @@ rules](../../../AGENTS.md) · [B5 learning](../../../.trail/learnings/2026-11-25
 
 [I] The coordinator chooses the next positive run number for that request
 and saves `results/YYYY-MM-DD-slug.run-N.md`. Record the full image SHA-256,
-kernel release, complete kernel command line with private values replaced
-by `[redacted]`, and the bench or manual command used. Record
+kernel release, complete kernel command line with each identifier-bearing
+argument replaced by `[redacted]`, and the bench or manual command used. Record
 `kernel-observed: yes` only with evidence that the kernel ran. For a run that
 could not reach the kernel, record `no` and use the expected release and full
 command line from the image. Capture logs in
