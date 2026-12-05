@@ -223,18 +223,24 @@ ModemManager has **no MMS interface**; MMS rides on SMS + a data bearer
    this is the `Sms.Data` property over QMI WMS; whether our SDX55/ALARM build
    delivers it is [I] — verify at the R4 SMS gate
    [V: MODEM-M5-PLAN.md:186 R4].
-2. **A connected data bearer with the APN that carries MMS**: on instantnoodlep
-   the bearer is MHI `IP_HW0` → `mhi_hwip0` [V: MODEM-M5-PLAN.md "SMS/data"
-   row]; bring it up with a NetworkManager `gsm` profile (the `device/dodge/
-   modem/omamobile-cellular.nmconnection` pattern [V: U@c6d2172]) or
-   `Modem.Simple.Connect`. mmsd-tng supports **no separate MMS bearer**: its
-   `MMS_APN` must match the connected bearer's APN [V: §1.7 "An APN that
-   carries MMS"].
+2. **A connected data bearer with the APN that carries MMS**: the kernel maps
+   MHI `IP_HW0` to netdev `mhi_hwip0` [V: MODEM-M5-PLAN.md "Data channel" row,
+   `mhi_net.c:389-393`], but that same plan leaves the Arch ModemManager
+   backend and network configuration for this image [I] [V: MODEM-M5-PLAN.md
+   "SMS/data" row], so this port's usable bearer is [I] until the R5 data gate
+   [V: MODEM-M5-PLAN.md:186]. Bring it up with a NetworkManager `gsm` profile
+   (the `device/dodge/modem/omamobile-cellular.nmconnection` pattern
+   [V: U@c6d2172]) or `Modem.Simple.Connect`. mmsd-tng supports **no separate
+   MMS bearer**: its `MMS_APN` must match the connected bearer's APN [V: §1.7
+   "An APN that carries MMS"].
 3. **MMSC lookup**: `CarrierMMSC`, `CarrierMMSProxy` (or `http://mms.invalid`)
    from `mobile-broadband-provider-info`, which our device package keeps
-   available [V: §1.7; MODEM-M5-DELTA.md package row]. mmsd-tng binds HTTP to
-   the bearer interface (`SO_BINDTODEVICE`) and resolves DNS through it
-   (`src/service.c:3720-3732`), so MMS works even with Wi-Fi up [V: §1.7].
+   available [V: §1.7; MODEM-M5-DELTA.md package row]. mmsd-tng binds its HTTP
+   socket to the bearer's interface (`SO_BINDTODEVICE`) and resolves DNS
+   through it [V: mmsd-tng `3411171` src/service.c:3720-3732, pinned at
+   U@c6d2172 docs/TELEPHONY-APPS-PLAN.md:42; §1.7 makes a suitable connected
+   bearer the prerequisite]. Whether MMS actually works with Wi-Fi up on this
+   port is [I] — verify at R5 and with the round-trip in item 6.
 4. **IPv6 on the bearer if the carrier is IPv6-only** for MMS [V: §1.7; our
    reference path is IPv4-only [I: MODEM-M5-DELTA data row]].
 5. **The MMS stack**: `mmsd-tng` (GPL-2.0), which serves `org.ofono.mms` on
