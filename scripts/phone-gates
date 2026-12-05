@@ -1,0 +1,368 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# phone-gates: the phone test queue and the gate register for instantnoodlep.
+#
+#   scripts/phone-gates extract   regenerate docs/phone-queue/gates.tsv from
+#                                 device/instantnoodlep/*-PLAN.md and docs/runbooks/
+#   scripts/phone-gates lint      default: check the queue entries, the results,
+#                                 and that gates.tsv matches the documents
+#   scripts/phone-gates count     print row counts (open phone-gated steps, ...)
+#
+# The format of docs/phone-queue/ is specified in docs/phone-queue/README.md;
+# this script enforces it. No phone is touched: everything here is offline.
+#
+# PHONE_GATES_ROOT=<dir> overrides the repo root (used by tests/phone-queue).
+# Plain bash + awk + coreutils; runs on Linux and macOS.
+set -eu
+
+ROOT=${PHONE_GATES_ROOT:-}
+if [ -z "$ROOT" ]; then
+  ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+fi
+QUEUE=$ROOT/docs/phone-queue
+GATES=$QUEUE/gates.tsv
+
+die() { echo "phone-gates: $*" >&2; exit 1; }
+usage() {
+  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+  exit 2
+}
+
+cmd=${1:-lint}
+[ $# -gt 0 ] && shift
+case $cmd in
+  extract|lint|count) ;;
+  *) usage ;;
+esac
+
+# ---------------------------------------------------------------- extraction
+# A step id is defined by a table row's first cell or by a heading. The block
+# used for the needs-phone/needs-owner/status heuristics is the row itself, or
+# the heading plus its section up to the next heading. See README.md.
+extract_awk() {
+  cat <<'AWK'
+function idat(s) {
+  if (match(s, /^[A-Z][A-Z]?[A-Z]?[0-9]+[a-z]?(\.[0-9]+[a-z]?)?/))
+    return substr(s, 1, RLENGTH)
+  return ""
+}
+function splitid(id, arr) {
+  # fills the caller's arr: arr[1] = letter prefix, arr[2] = number
+  if (match(id, /^[A-Z]+/)) { arr[1] = substr(id, 1, RLENGTH); rest = substr(id, RLENGTH+1) }
+  else { arr[1] = ""; rest = id }
+  match(rest, /^[0-9]+/); arr[2] = substr(rest, 1, RLENGTH) + 0
+}
+function expand(id1, rest,   out, n, a, b, i, lim, m) {
+  # rest is what follows id1 in a definition ("-R7. Checks"): expand a range
+  # with a shared letter prefix, capped at 40 members
+  out[1] = id1; n = 1
+  if (match(rest, /^-[A-Z]?[0-9]+[a-z]?/)) {
+    m = RLENGTH
+    splitid(id1, a)
+    r2 = substr(rest, 2, m - 1)
+    splitid(r2, b)
+    if (b[1] == "" || b[1] == a[1]) {
+      lim = b[2] - a[2]
+      if (lim > 0 && lim <= 40)
+        for (i = 1; i <= lim; i++) out[++n] = a[1] (a[2] + i)
+    }
+  }
+  return n
+}
+function emit(f, ln, id, block,   bl, ev, e) {
+  bl = tolower(block); gsub(/[\n\t]/, " ", bl)
+  if (bl ~ /fastboot|adb|172\.16\.42\.1|ssh root@|\(phone|phone\)|on the phone|over ssh|usb-ssh|on-device/)
+    phone = "yes"
+  else if (bl ~ /laptop|offline|omabook|omaserver|macbookpro|workstation|host-only|on the laptop/)
+    phone = "no"
+  else phone = "yes"
+  if (bl ~ /owner go|owner's explicit go|explicit go|owner present|owner-attended|owner attended|owner-run|owner must|owner uses|owner presses|owner looks|owner taps|owner holds|owner removes|owner inserts|owner runs|ejer/)
+    owner = "yes"
+  else owner = "no"
+  if (block ~ /\[V/ && bl ~ /passed|done|completed|closed|verified|green/)
+    status = "done"
+  else status = "open"
+  ev = "L" ln
+  bn = block; gsub(/[\n\t]/, " ", bn)
+  if (match(bn, /\[V[^\]]*\]/)) {
+    e = substr(bn, RSTART, RLENGTH)
+    if (length(e) > 140) e = substr(e, 1, 137) "..."
+    ev = ev " " e
+  }
+  printf "%s\t%s\t%s\t%s\t%s\t%s\n", id, f, phone, owner, status, ev
+}
+{ n++; lines[n] = $0 }
+END {
+  for (i = 1; i <= n; i++) {
+    line = lines[i]
+    if (substr(line, 1, 1) == "|") {
+      rest = substr(line, 2)
+      p = index(rest, "|")
+      cell = (p > 0) ? substr(rest, 1, p - 1) : rest
+      sub(/^[ *]+/, "", cell)
+      id = idat(cell)
+      if (id != "") {
+        cnt = expand(id, substr(cell, length(id) + 1), out)
+        for (k = 1; k <= cnt; k++) emit(F, i, out[k], line)
+      }
+    } else if (line ~ /^#{2,4}[ ]/) {
+      h = line; sub(/^#+[ ]*/, "", h)
+      id = idat(h)
+      if (id != "") {
+        cnt = expand(id, substr(h, length(id) + 1), out)
+        j = i + 1; block = line
+        while (j <= n && lines[j] !~ /^#/) { block = block "\n" lines[j]; j++ }
+        for (k = 1; k <= cnt; k++) emit(F, i, out[k], block)
+        i = j - 1
+      }
+    }
+  }
+}
+AWK
+}
+
+# run_extract <outfile>: write the extracted register to <outfile>
+run_extract() {
+  local out=$1 awktmp files f
+  awktmp=$(mktemp "${TMPDIR:-/tmp}/phone-gates-awk.XXXXXX")
+  extract_awk > "$awktmp"
+  files=$(cd "$ROOT" && ls device/instantnoodlep/*-PLAN.md docs/runbooks/*.md 2>/dev/null) || true
+  [ -n "$files" ] || die "no plans/runbooks found under $ROOT"
+  {
+    printf 'id\tfile\tneeds-phone\tneeds-owner\tstatus\tevidence\n'
+    for f in $files; do
+      (cd "$ROOT" && awk -v F="$f" -f "$awktmp" "$f")
+    done
+  } > "$out"
+  rm -f "$awktmp"
+}
+
+# ------------------------------------------------------------------- lint
+err=0
+bad() { echo "phone-gates: $*" >&2; err=1; }
+
+field() { sed -n "s/^- $2:[[:space:]]*//p" "$1" | head -n1; }
+field_count() { grep -c "^- $2:" "$1" || true; }
+# base value of a field: first token, with a trailing "(...)" annotation dropped
+baseval() { printf '%s' "$1" | sed 's/[[:space:]]*(.*$//'; }
+# sha value of the image-sha256 field: at-run-time keeps its path, else first token
+shaval() {
+  case $1 in
+    at-run-time:*) printf '%s' "$1" ;;
+    *) printf '%s' "$1" | awk '{print $1}' ;;
+  esac
+}
+
+# section_body <file> <heading>: text between the heading and the next heading
+section_body() {
+  awk -v h="$2" '
+    $0 == h { f = 1; next }
+    /^#{1,6}[ ]/ { if (f) exit }
+    f { print }
+  ' "$1"
+}
+
+# commands of an entry: fenced code blocks inside the ## Commands section
+commands_of() {
+  awk '
+    /^## Commands[ ]*$/ { f = 1; next }
+    /^#{1,6}[ ]/ { f = 0 }
+    f && /^```/ { b = !b; next }
+    f && b { print }
+  ' "$1"
+}
+
+privacy_scan() { # privacy_scan <file> <what>
+  local f=$1 what=$2
+  if grep -qEn '([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}' "$f"; then
+    bad "$what: MAC address pattern in $f (AGENTS.md rule 4)"
+  fi
+  if grep -qE '(^|[^0-9a-fA-F])[0-9]{15,}([^0-9a-fA-F]|$)' "$f"; then
+    bad "$what: 15+ digit number (IMEI?) in $f (AGENTS.md rule 4)"
+  fi
+  if grep -qiE 'serial[ _-]?no[:.]|iccid[:.]' "$f"; then
+    bad "$what: serial/ICCID token in $f (AGENTS.md rule 4)"
+  fi
+  if grep -qE '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z]{2,})+' "$f"; then
+    bad "$what: e-mail address in $f (AGENTS.md rule 4a)"
+  fi
+}
+
+DANGEROUS='fastboot[[:space:]]+(flash|erase|oem|set_active|flashing|snapshot-update|update-snapshot)|--set-active|set_active[[:space:]]|of=/dev/(sd|mmcblk|block|ufs|nand)|factory reset|wipe[[:space:]]+data'
+
+lint_queue() {
+  local f stem serial id title n
+  [ -d "$QUEUE" ] || die "no $QUEUE"
+  local stems=""
+  for f in "$QUEUE"/*.md; do
+    [ -e "$f" ] || continue
+    stem=$(basename "$f" .md)
+    case $stem in
+      README) continue ;;
+      [0-9][0-9][0-9]-*) ;;
+      *) bad "queue file '$stem.md' does not match NNN-slug.md"; continue ;;
+    esac
+    case " $stems " in *" $stem "*) bad "duplicate queue stem $stem";; esac
+    stems="$stems $stem"
+    privacy_scan "$f" "queue entry"
+    n=$(field_count "$f" id)
+    [ "$n" = 1 ] || { bad "$stem: 'id:' field appears $n times (need exactly 1)"; continue; }
+    id=$(field "$f" id)
+    [ "$id" = "$stem" ] || bad "$stem: id field is '$id', must equal the file stem"
+    for k in title source image image-sha256 owner-present est-minutes flash-gate unblocks; do
+      n=$(field_count "$f" "$k")
+      [ "$n" = 1 ] || bad "$stem: '$k:' field appears $n times (need exactly 1)"
+    done
+    op=$(baseval "$(field "$f" owner-present)")
+    case $op in
+      yes|no) ;;
+      partial:*) ;;
+      *) bad "$stem: owner-present '$(field "$f" owner-present)' is not yes|no|partial: ..." ;;
+    esac
+    em=$(field "$f" est-minutes)
+    case $em in ''|*[!0-9]*) bad "$stem: est-minutes '$em' is not a positive integer" ;; esac
+    fg=$(field "$f" flash-gate)
+    case $fg in
+      no|no\(*) ;;
+      yes:*) ;;
+      *) bad "$stem: flash-gate '$fg' is not 'no' or 'yes: <command>'" ;;
+    esac
+    if [ "${fg%%:*}" = yes ] && [ "$op" != yes ]; then
+      bad "$stem: flash-gate yes requires owner-present: yes (AGENTS.md rule 1)"
+    fi
+    img=$(field "$f" image)
+    sha=$(shaval "$(field "$f" image-sha256)")
+    case $img in
+      none*) ;;
+      *) if [ "$sha" = none ] || [ -z "$sha" ]; then
+           bad "$stem: image set but image-sha256 is '$sha'"
+         fi ;;
+    esac
+    case $sha in
+      none) case $img in none*) ;; *) bad "$stem: image-sha256 none but image is '$img'" ;; esac ;;
+      at-run-time:*) ;;
+      *) if ! printf '%s' "$sha" | grep -qE '^([0-9a-fA-F]{64}|[0-9a-fA-F]{8,}…)$'; then
+           bad "$stem: image-sha256 '$sha' is not a 64-hex hash, a >=8-hex prefix with …, or at-run-time: ..."
+         fi ;;
+    esac
+    for s in "## Commands" "## Expect" "## Stop condition" "## Rollback"; do
+      if ! grep -q "^$s\$" "$f"; then
+        bad "$stem: missing section '$s'"
+      elif [ -z "$(section_body "$f" "$s" | sed '/^[[:space:]]*$/d')" ]; then
+        bad "$stem: section '$s' is empty"
+      fi
+    done
+    # safety: agent-run commands must be read-only or RAM boot unless flash-gated
+    if commands_of "$f" | grep -qE "$DANGEROUS"; then
+      if [ "${fg%%:*}" != yes ]; then
+        bad "$stem: ## Commands contains a flash/wipe/dd-to-block-device command but flash-gate is not yes (AGENTS.md rule 1)"
+      fi
+    fi
+  done
+  QUEUE_STEMS=$stems
+}
+
+lint_results() {
+  local f stem id rdir=$QUEUE/results
+  [ -d "$rdir" ] || die "no $rdir"
+  for f in "$rdir"/*.md; do
+    [ -e "$f" ] || continue
+    stem=$(basename "$f" .md)
+    case $stem in
+      README) continue ;;
+      [0-9][0-9][0-9]-*) ;;
+      *) bad "result file '$stem.md' does not match NNN-slug.md"; continue ;;
+    esac
+    privacy_scan "$f" "result"
+    case " $QUEUE_STEMS " in
+      *" $stem "*) ;;
+      *) bad "result $stem: no queue entry with this stem" ; continue ;;
+    esac
+    for k in id date outcome image-sha256 gates-closed evidence; do
+      n=$(field_count "$f" "$k")
+      [ "$n" = 1 ] || bad "result $stem: '$k:' field appears $n times (need exactly 1)"
+    done
+    id=$(field "$f" id)
+    [ "$id" = "$stem" ] || bad "result $stem: id field is '$id', must equal the file stem"
+    case $(field "$f" outcome) in pass|fail|blocked) ;; *) bad "result $stem: outcome must be pass|fail|blocked" ;; esac
+    case $(field "$f" date) in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) bad "result $stem: date must be YYYY-MM-DD" ;; esac
+    if ! printf '%s' "$(field "$f" image-sha256)" | grep -qE '^[0-9a-fA-F]{64}$'; then
+      bad "result $stem: image-sha256 must be the full 64-hex actually booted"
+    fi
+    local g gc
+    gc=$(field "$f" gates-closed)
+    if [ -n "$gc" ] && [ "$gc" != none ]; then
+      while read -r g; do
+        [ -n "$g" ] || continue
+        cut -f1 "$GATES" | grep -qx "$g" || bad "result $stem: gates-closed id '$g' not in gates.tsv"
+      done < <(printf '%s\n' "$gc" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+    fi
+  done
+}
+
+lint_gates() {
+  local tmp first
+  [ -f "$GATES" ] || die "no $GATES; run: scripts/phone-gates extract"
+  tmp=$(mktemp "${TMPDIR:-/tmp}/phone-gates.XXXXXX")
+  run_extract "$tmp"
+  if ! diff -q "$GATES" "$tmp" >/dev/null; then
+    bad "gates.tsv and the documents disagree; run: scripts/phone-gates extract"
+    echo "phone-gates: first differences (table vs fresh extraction):" >&2
+    diff "$GATES" "$tmp" | head -n 20 >&2
+  fi
+  rm -f "$tmp"
+  # shape: header, 6 columns, valid values, no duplicate rows
+  local h n
+  h=$(head -n1 "$GATES")
+  [ "$h" = "$(printf 'id\tfile\tneeds-phone\tneeds-owner\tstatus\tevidence')" ] || bad "gates.tsv: bad header"
+  n=$(awk -F'\t' 'NR>1 && NF!=6 {print NR": "NF" columns"; bad=1} END{exit bad?1:0}' "$GATES") || bad "gates.tsv: rows without 6 columns: $n"
+  awk -F'\t' 'NR>1 {
+    if ($1 !~ /^[A-Z][A-Z]?[A-Z]?[0-9]+[a-z]?(\.[0-9]+[a-z]?)?$/) { print "bad id: "$0; bad=1 }
+    if ($3 !~ /^(yes|no)$/ || $4 !~ /^(yes|no)$/) { print "bad flags: "$0; bad=1 }
+    if ($5 !~ /^(open|done)$/) { print "bad status: "$0; bad=1 }
+  } END { exit bad?1:0 }' "$GATES" || bad "gates.tsv: invalid field values"
+  awk 'NR>1 { if (seen[$0]++) { print "duplicate row: "$0; bad=1 } } END { exit bad?1:0 }' "$GATES" \
+    || bad "gates.tsv: duplicate rows"
+}
+
+case $cmd in
+extract)
+  [ -d "$QUEUE" ] || mkdir -p "$QUEUE"
+  run_extract "$GATES"
+  echo "wrote $GATES ($(($(wc -l < "$GATES") - 1)) gates)"
+  ;;
+lint)
+  lint_gates
+  QUEUE_STEMS=""
+  lint_queue
+  lint_results
+  if [ $err -eq 0 ]; then
+    n=$(ls "$QUEUE"/[0-9][0-9][0-9]-*.md 2>/dev/null | wc -l)
+    r=$(ls "$QUEUE"/results/[0-9][0-9][0-9]-*.md 2>/dev/null | wc -l)
+    g=$(($(wc -l < "$GATES") - 1))
+    echo "ok - $n queue entries, $r results, $g gates in gates.tsv; queue and documents agree"
+  else
+    die "lint failed"
+  fi
+  ;;
+count)
+  [ -f "$GATES" ] || die "no $GATES; run: scripts/phone-gates extract"
+  awk -F'\t' 'NR>1 {
+    total++
+    if ($5 == "open") { open++; if ($3 == "yes") openphone++; if ($4 == "yes") openowner++ }
+    else done++
+  } END {
+    printf "gates total:        %d\n", total
+    printf "open:               %d\n", open
+    printf "done:               %d\n", done
+    printf "open phone-gated:   %d\n", openphone
+    printf "open owner-gated:   %d\n", openowner
+  }' "$GATES"
+  if [ -d "$QUEUE" ]; then
+    printf "queue entries:      %d\n" "$(ls "$QUEUE"/[0-9][0-9][0-9]-*.md 2>/dev/null | wc -l)"
+    printf "flash-gated:        %d\n" "$(grep -l '^- flash-gate: yes:' "$QUEUE"/[0-9][0-9][0-9]-*.md 2>/dev/null | wc -l)"
+    printf "results:            %d\n" "$(ls "$QUEUE"/results/[0-9][0-9][0-9]-*.md 2>/dev/null | wc -l)"
+  fi
+  ;;
+esac
