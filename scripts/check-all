@@ -1,18 +1,37 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Usage: scripts/check-all [commit-range]
 set -euo pipefail
 
-if (( $# > 1 )); then
-  printf 'Usage: %s [commit-range]\n' "$0" >&2
+# Git aliases and rebases export repository overrides into linked worktrees.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM \
+  GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_SHALLOW_FILE GIT_PREFIX GIT_NAMESPACE \
+  GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE
+
+no_skip=0
+allowed_skips=()
+usage() {
+  printf 'Usage: %s [--no-skip] [--allow-skip "test: reason"]... [commit-range]\n' "$0" >&2
   exit 2
-fi
+}
+while (( $# )); do
+  case $1 in
+    --no-skip) no_skip=1; shift ;;
+    --allow-skip)
+      (( $# >= 2 )) || usage
+      allowed_skips+=("$2")
+      shift 2 ;;
+    -*) usage ;;
+    *) break ;;
+  esac
+done
+(( $# <= 1 )) || usage
 cd -- "${BASH_SOURCE[0]%/*}/.."
 export LC_ALL=C
 
 missing=()
 for tool in shellcheck git python3 "${CC:-cc}" "${CC:-clang}" ld.lld makepkg repo-add repo-remove bsdtar gpg \
-  cpio gzip ssh-keygen dtc fdtget fdtput patch diff cmp; do
+  cpio gzip ssh-keygen dtc fdtget fdtput patch diff cmp rg; do
   command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
 done
 if (( ${#missing[@]} )); then
@@ -24,15 +43,45 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 results=()
+skips=()
 failed=0
+skip_allowed() {
+  local entry
+  for entry in "${allowed_skips[@]}"; do
+    [[ $entry != "$1" ]] || return 0
+  done
+  return 1
+}
+
 run_check() {
-  local name=$1 status=0 result
+  local name=$1 status=0 result line reason skipped=0 unexpected=0
   shift
   printf '\n== %s ==\n' "$name"
-  "$@" >"$work/output" 2>&1 || status=$?
+  if [[ -f $name && ! -x $name ]]; then
+    printf 'Test entry point is not executable: %s\n' "$name" >"$work/output"
+    status=126
+  else
+    "$@" >"$work/output" 2>&1 || status=$?
+  fi
   cat "$work/output"
-  if (( status == 0 )); then
+  while IFS= read -r line; do
+    [[ $line == 'SKIP - '* ]] || continue
+    reason="$name: ${line#SKIP - }"
+    skips+=("$reason")
+    skipped=1
+    if (( no_skip )) && ! skip_allowed "$reason"; then
+      unexpected=1
+    fi
+  done <"$work/output"
+
+  if (( unexpected )); then
+    result='FAIL (unexpected skip)'
+    failed=1
+  elif (( status == 0 )); then
     result=PASS
+    if (( skipped )); then
+      result='PASS (with skips)'
+    fi
   elif (( status == 77 )) && [[ $name == tests/instantnoodlep-*-qemu ]] &&
     grep -Eq '^SKIP - (missing host tools:|qemu-system-x86_64 is not installed|run as root|root is required|set QEMU_KERNEL|QEMU kernel needs)' "$work/output"; then
     result=SKIP
@@ -58,17 +107,26 @@ check_emails() {
     scripts/check-commit-emails "$range"
 }
 
-shopt -s globstar nullglob
-for test in tests/** packages/*/test/all; do
-  [[ -f $test && -x $test ]] || continue
-  case $test in
-    tests/modem-sahara/check) run_check "$test" check_sahara ;;
-    *) run_check "$test" "$test" ;;
-  esac
+shopt -s nullglob
+for test in tests/* tests/*/check packages/*/test/all; do
+  [[ -f $test && $test != tests/fixtures/* ]] || continue
+  # Top-level test data is neither executable nor a script with a shebang.
+  if [[ $test == tests/"${test##*/}" && ! -x $test ]]; then
+    [[ $(head -c 2 -- "$test") == '#!' ]] || continue
+  fi
+  if [[ $test == tests/modem-sahara/check ]]; then
+    run_check "$test" check_sahara
+  else
+    run_check "$test" "$test"
+  fi
 done
 run_check scripts/check-commit-emails check_emails "${1:-origin/main..HEAD}"
 run_check 'scripts/trail-lite lint' scripts/trail-lite lint
 
 printf '\n%-56s %s\n' 'CHECK' 'RESULT'
 printf '%s\n' "${results[@]}"
+if (( ${#skips[@]} )); then
+  printf '\nSkipped checks and subtests\n'
+  printf '  %s\n' "${skips[@]}"
+fi
 exit "$failed"

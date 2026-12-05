@@ -35,10 +35,17 @@ jobs:
             --security-opt apparmor=unconfined \
             --volume "$GITHUB_WORKSPACE:/checkout:ro" archlinux:latest bash -ec '
               pacman-key --init
-              pacman -Syu --noconfirm --needed git gcc clang lld python shellcheck dtc cpio openssh patch gnupg diffutils
+              pacman -Syu --noconfirm --needed git gcc clang lld python shellcheck dtc cpio openssh patch gnupg diffutils ripgrep
               useradd --create-home checker
               cp -a /checkout /tmp/repo
               chown -R checker:checker /tmp/repo
               cd /tmp/repo
-              runuser -u checker -- scripts/check-all "$1"
-            ' bash "$range"
+              runuser -u checker -- scripts/check-all --no-skip "$@"
+            ' bash \
+            --allow-skip 'tests/instantnoodlep-cryptroot-qemu: missing host tools: qemu-system-x86_64, busybox' \
+            --allow-skip 'tests/instantnoodlep-touch-unlock-qemu: qemu-system-x86_64 is not installed' \
+            --allow-skip 'tests/instantnoodlep-probe: pure patch checks: set OMAMOBILE to an upstream checkout' \
+            --allow-skip 'tests/instantnoodlep-probe: initramfs build and refusal checks: set OMAMOBILE' \
+            --allow-skip 'tests/instantnoodlep-probe: AOSP header and cpio read-back checks: set MKBOOTIMG beside unpack_bootimg.py; cpio tools are required' \
+            --allow-skip 'tests/instantnoodlep-probe: generated-DTB refusals and both happy paths: key/cpio/AOSP prerequisites are incomplete; set OMAMOBILE' \
+            "$range"
