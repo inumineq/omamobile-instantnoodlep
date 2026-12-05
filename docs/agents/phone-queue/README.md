@@ -49,9 +49,10 @@ rules](../../../AGENTS.md) · [B5 learning](../../../.trail/learnings/2026-11-25
 [I] The coordinator chooses the next positive run number for that request
 and saves `results/YYYY-MM-DD-slug.run-N.md`. Record the full image SHA-256,
 kernel release, complete kernel command line with private values replaced
-by `[redacted]`, and the bench or manual command used. For a run that could
-not reach the kernel, use the expected release and full command line from
-the image and state in evidence that they were unobserved. Capture logs in
+by `[redacted]`, and the bench or manual command used. Record
+`kernel-observed: yes` only with evidence that the kernel ran. For a run that
+could not reach the kernel, record `no` and use the expected release and full
+command line from the image. Capture logs in
 a private path under `captures/` and copy only concise redacted evidence.
 
 [V] Record each executed writing step with a `step-go:` line containing the
@@ -91,6 +92,7 @@ outcome: invalid: no-handover-unknown
 image-sha256: abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd
 kernel-release: 7.3.0-rc6-instantnoodlep-k3-daily2-adsp
 kernel-command-line: console=tty0
+kernel-observed: no
 command: fastboot boot /var/tmp/phone-queue/boot-daily2-adsp.img
 capture: captures/2026-12-05-adsp-ram-baseline/run-1
 evidence: [I] Example only. Fastboot returned OKAY. No candidate SSH by the deadline. The release and command line are illustrative image values, unobserved on the phone.

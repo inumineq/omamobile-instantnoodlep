@@ -31,7 +31,7 @@ fastboot flash boot_b /var/tmp/phone-queue/qualified-dell.img
 ### Commands
 
 ```sh
-ssh root@172.16.42.1 'set -e; trap "blockdev --setro /dev/sde" EXIT; blockdev --setrw /dev/sde; for l in 1 3 655356 655359; do dd if=/tmp/b5/sde-lba$l.bin of=/dev/sde bs=4096 seek=$l count=1 conv=notrunc,fsync oflag=direct; done'
+ssh root@172.16.42.1 'set -e; trap "blockdev --setro /dev/sde" EXIT; blockdev --setrw /dev/sde; for l in 1 3 655356 655359; do dd if=/tmp/b5/sde-lba$l.bin of=/dev/sde bs=4096 seek=$l count=1 conv=notrunc,fsync oflag=direct; done; blockdev --setro /dev/sde; trap - EXIT'
 ```
 
 ### Expect

@@ -25,7 +25,7 @@ done
 
 awk -v request_count="${#requests[@]}" '
 function reject(reason) {
-    printf "phone-queue-lint: %s:%d: %s\n", FILENAME, FNR, reason > "/dev/stderr"
+    printf "phone-queue-lint: %s:%d: %s\n", file, line, reason > "/dev/stderr"
     failed = 1
     exit 1
 }
@@ -50,7 +50,8 @@ function b5_command(cmd,    prefix, mark, write) {
     prefix = "ssh root@172.16.42.1 \047set -e; "
     mark = "trap \"blockdev --setro /dev/sde\" EXIT; blockdev --setrw /dev/sde; "
     write = "for l in 1 3 655356 655359; do dd if=/tmp/b5/sde-lba$l.bin " \
-            "of=/dev/sde bs=4096 seek=$l count=1 conv=notrunc,fsync oflag=direct; done\047"
+            "of=/dev/sde bs=4096 seek=$l count=1 conv=notrunc,fsync oflag=direct; done; " \
+            "blockdev --setro /dev/sde; trap - EXIT\047"
     return cmd == prefix mark write
 }
 
@@ -93,9 +94,13 @@ function finish_file(    key) {
         return
     }
     if (!field["outcome"] || !field["image-sha256"] || !field["kernel-release"] ||
-        !field["kernel-command-line"] || !field["command"] || !field["capture"] ||
+        !field["kernel-command-line"] || !field["kernel-observed"] || !field["command"] || !field["capture"] ||
         !field["evidence"])
         reject("missing result field")
+    if (field["outcome"] ~ /^(pass|fail)$/ && field["kernel-observed"] != "yes")
+        reject("pass or fail requires an observed kernel")
+    if (field["outcome"] == "invalid: bootloader-freeze" && field["kernel-observed"] != "no")
+        reject("a bootloader freeze precedes kernel observation")
     if (field["outcome"] == "pass")
         for (key in writing)
             if (index(key, id SUBSEP) == 1 && !go[key])
@@ -114,6 +119,8 @@ BEGIN {
 
 FNR == 1 {
     finish_file()
+    file = FILENAME
+    line = FNR
     request = ++file_no <= request_count
     id = FILENAME
     sub(/^.*\//, "", id)
@@ -140,6 +147,7 @@ FNR == 1 {
 }
 
 {
+    line = FNR
     if ($0 ~ /[[:cntrl:]]/)
         reject("control character")
     if (request && tolower($0) ~ /go[[:space:]_-]+(given|givet)|approved|godkendt|owner.{1,3}s[[:space:]_-]+go|ejerens[[:space:]_-]+go/)
@@ -247,11 +255,13 @@ request { reject("expected a section, a sh fence, or an evidence-tagged prose li
             reject("expected unique writing step, date, and quoted owner words")
         next
     }
-    if (name !~ /^(outcome|image-sha256|kernel-release|kernel-command-line|command|capture|evidence)$/ || (name in field))
+    if (name !~ /^(outcome|image-sha256|kernel-release|kernel-command-line|kernel-observed|command|capture|evidence)$/ || (name in field))
         reject("unknown or repeated result field")
     field[name] = value
     if (name == "outcome" && value !~ ("^(pass|fail|invalid: " invalid ")$"))
         reject("invalid outcome or reason")
+    if (name == "kernel-observed" && value !~ /^(yes|no)$/)
+        reject("expected yes or no for kernel-observed")
     if (name == "image-sha256" && (length(value) != 64 || value !~ /^[0-9a-f]+$/))
         reject("expected full image SHA-256")
     if (name == "capture" && (value !~ /^captures\/[A-Za-z0-9_.\/-]+$/ ||
