@@ -3,8 +3,9 @@
 set -euo pipefail
 
 usage() {
-  printf '%s\n' 'Usage: instantnoodlep-drift [--ref REF] (--root DIR | --ssh HOST)' \
+  printf '%s\n' 'Usage: instantnoodlep-drift [--ref REF] --private-report PATH (--root DIR | --ssh HOST)' \
     'Baseline defaults to the local origin/main ref. Run git fetch origin to refresh it.' \
+    'Writes names to a new mode-600 private file and a public summary to stdout.' \
     'Reports system and global user enablement links, payload drift and unowned paths.' \
     'Exit status: 0 clean, 1 drift, 2 usage or inspection error.'
 }
@@ -22,9 +23,8 @@ payload_hash() {
   printf '%s' "${hash%% *}"
 }
 
-# Each entry covers the named path and all its descendants. Include sensitive
-# areas in the inventory as counts, even when outside the payload directories.
-redacted_paths() {
+# Additional inventory roots outside the main recursive scan.
+inventory_paths() {
   printf '%s\n' \
     etc/NetworkManager/system-connections run/NetworkManager/system-connections \
     etc/wpa_supplicant etc/iwd var/lib/iwd etc/wireguard \
@@ -37,47 +37,30 @@ redacted_paths() {
 # column is a shell pattern, the right column is the stable report label.
 generated_paths() {
   printf '%s\n' \
-    'etc/ca-certificates/extracted/*|etc/ca-certificates/extracted' \
-    'etc/ssl/certs/*|etc/ssl/certs' \
-    'etc/pacman.d/gnupg/*|etc/pacman.d/gnupg' \
-    'etc/machine-id|etc/machine-id' \
-    'etc/ld.so.cache|etc/ld.so.cache' \
-    'usr/lib/locale/locale-archive|usr/lib/locale/locale-archive' \
-    'usr/lib/locale/locale-archive.tmpl|usr/lib/locale/locale-archive' \
-    'etc/fonts/conf.d/*|etc/fonts/conf.d' \
-    'usr/lib/udev/hwdb.bin|usr/lib/udev/hwdb.bin' \
-    'etc/udev/hwdb.bin|etc/udev/hwdb.bin' \
-    'usr/lib/modules/+([^/])/modules.alias|usr/lib/modules (depmod indexes)' \
-    'usr/lib/modules/+([^/])/modules.alias.bin|usr/lib/modules (depmod indexes)' \
-    'usr/lib/modules/+([^/])/modules.dep|usr/lib/modules (depmod indexes)' \
-    'usr/lib/modules/+([^/])/modules.dep.bin|usr/lib/modules (depmod indexes)' \
-    'usr/lib/modules/+([^/])/modules.devname|usr/lib/modules (depmod indexes)' \
-    'usr/lib/modules/+([^/])/modules.softdep|usr/lib/modules (depmod indexes)' \
-    'usr/lib/modules/+([^/])/modules.symbols|usr/lib/modules (depmod indexes)' \
-    'usr/lib/modules/+([^/])/modules.symbols.bin|usr/lib/modules (depmod indexes)' \
-    'usr/lib/modules/+([^/])/modules.builtin.alias.bin|usr/lib/modules (depmod indexes)' \
-    'usr/lib/modules/+([^/])/modules.builtin.bin|usr/lib/modules (depmod indexes)' \
-    'etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service|etc/systemd/system (standard enablement links)' \
-    'etc/systemd/system/getty.target.wants/getty@tty1.service|etc/systemd/system (standard enablement links)' \
-    'etc/systemd/system/multi-user.target.wants/remote-fs.target|etc/systemd/system (standard enablement links)' \
-    'etc/systemd/system/sockets.target.wants/systemd-userdbd.socket|etc/systemd/system (standard enablement links)'
-}
-
-network_template() {
-  local component template
-  local -a components
-  IFS=/ read -r -d '' -a components < <(printf '%s\0' "$1")
-  for component in "${components[@]}"; do
-    case $component in
-      netctl@*|netctl-auto@*|netctl-ifplugd@*|wpa_supplicant@*|wpa_supplicant-nl80211@*|wpa_supplicant-wired@*|iwd@*|connman@*|NetworkManager@*|wg-quick@*|openvpn-client@*|openvpn-server@*)
-        template=${component%%@*}@.service
-        [[ $component != "$template" ]] || continue
-        printf '%s' "$template"
-        return 0
-        ;;
-    esac
-  done
-  return 1
+    'etc/ca-certificates/extracted/*|CA bundles' \
+    'etc/ssl/certs/*|SSL certificates' \
+    'etc/pacman.d/gnupg/*|pacman keyring' \
+    'etc/machine-id|machine ID' \
+    'etc/ld.so.cache|linker cache' \
+    'usr/lib/locale/locale-archive|locale archive' \
+    'usr/lib/locale/locale-archive.tmpl|locale archive' \
+    'etc/fonts/conf.d/*|font configuration links' \
+    'usr/lib/udev/hwdb.bin|vendor udev hardware database' \
+    'etc/udev/hwdb.bin|local udev hardware database' \
+    'usr/lib/modules/+([^/])/modules.alias|depmod indexes' \
+    'usr/lib/modules/+([^/])/modules.alias.bin|depmod indexes' \
+    'usr/lib/modules/+([^/])/modules.dep|depmod indexes' \
+    'usr/lib/modules/+([^/])/modules.dep.bin|depmod indexes' \
+    'usr/lib/modules/+([^/])/modules.devname|depmod indexes' \
+    'usr/lib/modules/+([^/])/modules.softdep|depmod indexes' \
+    'usr/lib/modules/+([^/])/modules.symbols|depmod indexes' \
+    'usr/lib/modules/+([^/])/modules.symbols.bin|depmod indexes' \
+    'usr/lib/modules/+([^/])/modules.builtin.alias.bin|depmod indexes' \
+    'usr/lib/modules/+([^/])/modules.builtin.bin|depmod indexes' \
+    'etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service|standard systemd enablement links' \
+    'etc/systemd/system/getty.target.wants/getty@tty1.service|standard systemd enablement links' \
+    'etc/systemd/system/multi-user.target.wants/remote-fs.target|standard systemd enablement links' \
+    'etc/systemd/system/sockets.target.wants/systemd-userdbd.socket|standard systemd enablement links'
 }
 
 # Flatten mtree defaults and keep only attributes used to compare files.
@@ -116,13 +99,14 @@ read_mtree() {
 # Also runs on the SSH host. Inputs are the baseline manifest and target root.
 inspect() {
   local root path kind expected mode actual installed='' commit='unavailable' db
-  local -A owned=() device_owned=() mtree=() withheld=() generated=()
-  local -a private_paths=() generated_table=()
+  local -A owned=() device_owned=() mtree=() withheld=() generated=() templates=()
+  local home_count=0
+  local -a extra_roots=() generated_table=()
   cd -P -- "$1" || fail 'cannot enter target root'
   root=$PWD
   shopt -s nullglob dotglob
   export LC_ALL=C
-  mapfile -t private_paths < <(redacted_paths)
+  mapfile -t extra_roots < <(inventory_paths)
   mapfile -t generated_table < <(generated_paths)
 
   # Resolve aliases for privacy decisions, without reading or following them
@@ -135,40 +119,34 @@ inspect() {
     esac
   }
 
+  # The tagged stream keeps private names off stdout until local publication.
+  both() {
+    local line
+    printf -v line "$@"
+    printf 'B%s\n' "$line"
+  }
+
   record() {
     local category=$1 subject=$2 detail=${3:-} physical=${4:-}
-    local private key template row pattern link_target='' parent
-    if [[ -z $physical ]]; then
-      if [[ $subject == */* ]] &&
-         IFS= read -r -d '' parent < <(resolved_path "${subject%/*}"); then
-        physical=${parent:+$parent/}${subject##*/}
-      else
-        physical=$subject
-      fi
-    fi
-    if [[ -L $subject ]]; then
-      IFS= read -r -d '' link_target < <(resolved_path "$subject") || true
-    fi
-    for private in "${private_paths[@]}"; do
-      if [[ $subject == "$private" || $subject == "$private/"* ||
-            $physical == "$private" || $physical == "$private/"* ||
-            $link_target == "$private" || $link_target == "$private/"* ]]; then
-        key="$category /$private"
-        withheld[$key]=$(( ${withheld[$key]:-0} + 1 ))
+    local key template row pattern unit prefix=DRIFT
+    case $subject in
+      home|home/*|root|root/*|var/home|var/home/*)
+        printf 'PHome inventory %s /%q\n' "$category" "$subject"
+        home_count=$((home_count + 1))
         return
-      fi
-    done
-    if [[ $subject == *@* || $physical == *@* || $link_target == *@* ]] &&
-       { template=$(network_template "$subject") || template=$(network_template "$physical") ||
-         template=$(network_template "$link_target"); }; then
-      key="$category $template"
-      withheld[$key]=$(( ${withheld[$key]:-0} + 1 ))
-      return
+        ;;
+    esac
+    if [[ $category == enabled ]]; then
+      printf 'PEnabled link /%q\n' "$subject"
+      prefix=Enabled
+    else
+      printf 'PDRIFT %s /%q%s\n' "$category" "$subject" "$detail"
     fi
+
     if [[ $category == unowned ]]; then
       for row in "${generated_table[@]}"; do
         pattern=${row%%|*}
-        # shellcheck disable=SC2053 # Interpret the table entry as a pattern.
+        # shellcheck disable=SC2053 # Interpret the entry as a pattern.
         if [[ $subject == $pattern ]]; then
           key=${row#*|}
           generated[$key]=$(( ${generated[$key]:-0} + 1 ))
@@ -176,11 +154,46 @@ inspect() {
         fi
       done
     fi
+
     if [[ $category == enabled ]]; then
-      printf 'Enabled link /%q\n' "$subject"
-    else
-      printf 'DRIFT %s /%q%s\n' "$category" "$subject" "$detail"
+      unit=${subject##*/}
+      if [[ $unit == *@?*.* && ${unit#*@} != .* ]]; then
+        template=${unit%%@*}@.${unit##*.}
+        if [[ ${public_units[$template]+yes} ]]; then
+          templates[$template]=$(( ${templates[$template]:-0} + 1 ))
+          return
+        fi
+      elif [[ ${public_units[$unit]+yes} ]]; then
+        if [[ ${public_paths[$subject]+yes} ]]; then
+          printf 'QEnabled link /%q\n' "$subject"
+        else
+          printf 'QEnabled unit %q\n' "$unit"
+        fi
+        return
+      fi
+    elif [[ ${public_paths[$subject]+yes} ]]; then
+      # A public payload name reached through a private alias stays private.
+      if [[ -z $physical ]]; then
+        IFS= read -r -d '' physical < <(resolved_path "${subject%/*}") || physical=
+        physical=${physical:+$physical/}${subject##*/}
+      fi
+      if [[ $physical == "$subject" || ${public_paths[$physical]+yes} ]]; then
+        printf 'QDRIFT %s /%q%s\n' "$category" "$subject" "$detail"
+        return
+      fi
     fi
+
+    key=$subject
+    while [[ $key == */* ]]; do
+      key=${key%/*}
+      if [[ ${public_paths[$key]+yes} ]]; then
+        printf -v key '/%q' "$key"
+        break
+      fi
+    done
+    [[ $key == /* ]] || key='within inventory'
+    if [[ $prefix == DRIFT ]]; then key="$prefix $category $key"; else key="$prefix $key"; fi
+    withheld[$key]=$(( ${withheld[$key]:-0} + 1 ))
   }
 
   # Return 1 for a missing directory and 2 for an unreadable directory.
@@ -274,10 +287,10 @@ inspect() {
     fi
   }
 
-  printf 'Baseline %s %s\n' "$revision" "$package_version"
-  printf 'Installed package %s\n' "${installed:-absent}"
+  both 'Baseline %s %s' "$revision" "$package_version"
+  both 'Installed package %s' "${installed:-absent}"
   if [[ $installed != "$package_version" ]]; then
-    printf 'DRIFT package-version expected %s found %s\n' "$package_version" "${installed:-absent}"
+    both 'DRIFT package-version expected %s found %s' "$package_version" "${installed:-absent}"
   fi
 
   local status category reason directory dependency uid gid candidate
@@ -287,10 +300,10 @@ inspect() {
     commit=$(cat -- "$path")
     [[ $commit =~ ^([[:xdigit:]]{40}|[[:xdigit:]]{64})$ ]] || commit='invalid'
     if [[ -z $baseline_stamp && $commit != "$revision" ]]; then
-      printf 'DRIFT package-commit expected %s found %s\n' "$revision" "$commit"
+      both 'DRIFT package-commit expected %s found %s' "$revision" "$commit"
     fi
   fi
-  printf 'Installed package commit %s\n' "$commit"
+  both 'Installed package commit %s' "$commit"
 
   while IFS= read -r -d '' path &&
         IFS= read -r -d '' kind &&
@@ -334,10 +347,8 @@ inspect() {
   done < <(printf '%s\0' "${manifest[@]}")
 
   # Walk physical directories once, in glob order. A symlink is an entry
-  # in its own right. Its resolved path is used to classify sensitive aliases.
-  printf '%s\n' \
-    'Unowned scope: /etc and /usr/lib recursively, plus sensitive paths as counts.' \
-    'Other paths and directory symlink targets are outside the ownership scan.'
+  # in its own right.
+  both 'Unowned scope includes system paths recursively and a home inventory.'
   scan_unowned() {
     local path=$1 physical=$2 child
     if [[ -L $path || -f $path ]]; then
@@ -352,7 +363,7 @@ inspect() {
       fi
     fi
   }
-  for path in etc usr/lib "${private_paths[@]}"; do
+  for path in etc usr/lib "${extra_roots[@]}"; do
     case $path in etc/*|usr/lib/*) continue ;; esac
     status=0
     if [[ $path == */* ]]; then directory_status "${path%/*}" || status=$?; fi
@@ -394,27 +405,37 @@ inspect() {
   local key
   if (( ${#withheld[@]} )); then
     while IFS= read -r key; do
-      if [[ $key == 'enabled '* ]]; then
-        printf 'Enabled template %s (count: %s, names withheld)\n' "${key#* }" "${withheld[$key]}"
-      else
-        printf 'DRIFT %s (count: %s, names withheld)\n' "$key" "${withheld[$key]}"
-      fi
+      printf 'Q%s (count: %s, names withheld in private report)\n' "$key" "${withheld[$key]}"
     done < <(printf '%s\n' "${!withheld[@]}" | sort)
+  fi
+  if (( ${#templates[@]} )); then
+    while IFS= read -r key; do
+      printf 'QEnabled template %s (count: %s, names withheld in private report)\n' "$key" "${templates[$key]}"
+    done < <(printf '%s\n' "${!templates[@]}" | sort)
   fi
   if (( ${#generated[@]} )); then
     while IFS= read -r key; do
-      printf 'DRIFT unowned generated /%s (count: %s)\n' "$key" "${generated[$key]}"
+      printf 'QDRIFT unowned generated %s (count: %s, names withheld in private report)\n' "$key" "${generated[$key]}"
     done < <(printf '%s\n' "${!generated[@]}" | sort)
   fi
+  if (( home_count )); then
+    both 'Home inventory (count: %s, names withheld in private report)' "$home_count"
+  fi
+  printf 'END\n'
 }
 
 ref=origin/main
 target_mode=''
 target=''
+private_report=''
 while (( $# )); do
   case $1 in
     --help|-h) usage; exit 0 ;;
     --ref) (( $# >= 2 )) || fail 'missing baseline ref'; ref=$2 ;;
+    --private-report)
+      [[ -z $private_report && $# -ge 2 && -n $2 ]] || fail 'specify one private report path'
+      private_report=$2
+      ;;
     --root|--ssh)
       [[ -z $target_mode && $# -ge 2 && -n $2 ]] || fail 'select one target with --root or --ssh'
       target_mode=$1 target=$2
@@ -425,6 +446,7 @@ while (( $# )); do
 done
 [[ -n $target_mode ]] || fail 'select a target with --root or --ssh'
 
+[[ -n $private_report ]] || fail '--private-report is required'
 export LC_ALL=C
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 package=omamobile-device-instantnoodlep
@@ -432,16 +454,42 @@ package_dir=packages/$package
 version_path=usr/share/omamobile/device-instantnoodlep/version
 commit_path=usr/share/omamobile/device-instantnoodlep/commit
 
+report_name=${private_report##*/}
+[[ -n $report_name && $report_name != . && $report_name != .. ]] || fail 'invalid private report name'
+report_dir=.
+if [[ $private_report == */* ]]; then report_dir=${private_report%/*}; fi
+IFS= read -r -d '' report_dir < <(realpath -ze -- "${report_dir:-/}" 2>/dev/null) ||
+  fail 'private report directory must exist'
+[[ -d $report_dir ]] || fail 'private report directory must exist'
+private_report=${report_dir%/}/$report_name
+[[ ! -e $private_report && ! -L $private_report ]] || fail 'private report path already exists'
+# Find worktrees even when Git refuses to open one, for example on ownership
+# grounds. Only a successful check-ignore permits a path in that worktree.
+git_dir=$report_dir
+while [[ -n $git_dir ]]; do
+  if [[ -e ${git_dir%/}/.git || -L ${git_dir%/}/.git ]]; then
+    git -C "$report_dir" check-ignore -q -- "$private_report" 2>/dev/null ||
+      fail 'private report path inside a Git worktree must be ignored'
+    break
+  fi
+  if [[ $git_dir == / ]]; then break; fi
+  git_dir=${git_dir%/*}
+  git_dir=${git_dir:-/}
+done
+
 scratch_parent=$(realpath -e -- "${TMPDIR:-/tmp}") || fail 'invalid scratch directory'
 if [[ $target_mode == --root ]]; then
   target=$(realpath -e -- "$target") || fail 'invalid target root'
   [[ -d $target ]] || fail 'target root must be a directory'
   [[ $target != / ]] || fail 'offline root must be a directory other than /'
+  [[ $report_dir != "$target" && $report_dir != "$target/"* ]] ||
+    fail 'private report must be outside the offline target root'
   [[ $scratch_parent != "$target" && $scratch_parent != "$target/"* ]] ||
     fail 'set TMPDIR to a directory outside the offline target root'
 fi
 scratch=$(mktemp -d -- "$scratch_parent/instantnoodlep-drift.XXXXXXXX") || fail 'cannot create local scratch directory'
-trap 'rm -rf -- "$scratch"' EXIT
+private_tmp=''
+trap 'rm -rf -- "$scratch"; if [[ -n $private_tmp ]]; then rm -f -- "$private_tmp"; fi' EXIT
 trap 'exit 2' ERR
 
 revision=$(git -C "$repo" rev-parse --verify --end-of-options "$ref^{commit}") || fail 'cannot resolve baseline ref'
@@ -457,9 +505,43 @@ package_version=$(
 baseline_stamp=''
 if [[ -f $stage/$commit_path ]]; then baseline_stamp=present; fi
 find "$stage" \( -type f -o -type l \) -printf '%P\0' | sort -z > "$scratch/paths"
+# Read committed tracked content once, so local edits cannot publish names.
+# Match complete path tokens and systemd unit names, including bare templates.
+path_re='/(etc|usr/(bin|lib|share|local/lib)|run|var/lib)(/[[:alnum:]_.@+:-]+)*'
+unit_re='[[:alnum:]_@:+-][[:alnum:]_.@:+-]*[.](service|socket|timer|target|path|mount|automount|device|scope|slice|swap)'
+# Extract tokens using word boundaries that include slashes and unit punctuation.
+status=0
+git -C "$repo" grep -IhE "$path_re|$unit_re" HEAD -- > "$scratch/public-source" || status=$?
+(( status <= 1 )) || fail 'cannot read tracked public names'
+awk -v path_re="^${path_re}$" -v unit_re="^${unit_re}$" '
+  { n = split($0, tokens, /[^[:alnum:]_./@+:-]+/)
+    for (i = 1; i <= n; i++) {
+      if (tokens[i] ~ unit_re) print "unit:" tokens[i]
+      if (tokens[i] ~ path_re) {
+        print "path:" substr(tokens[i], 2)
+        count = split(tokens[i], parts, "/")
+        if (parts[count] ~ unit_re) print "unit:" parts[count]
+      }
+    }
+  }
+' "$scratch/public-source" | sort -u > "$scratch/public-names"
+
 {
   printf 'set -euo pipefail\n'
-  declare -f fail payload_hash redacted_paths generated_paths network_template read_mtree inspect
+  declare -f fail payload_hash inventory_paths generated_paths read_mtree inspect
+  printf 'declare -A public_paths=() public_units=()\n'
+  while IFS=: read -r type name; do
+    case $type in
+      path) printf 'public_paths[%q]=1\n' "$name" ;;
+      unit) printf 'public_units[%q]=1\n' "$name" ;;
+    esac
+  done < "$scratch/public-names"
+  while IFS= read -r -d '' path; do
+    printf 'public_paths[%q]=1\n' "$path"
+    case $path in
+      */systemd/*/*.*) printf 'public_units[%q]=1\n' "${path##*/}" ;;
+    esac
+  done < <(find "$stage" -mindepth 1 -printf '%P\0' | sort -z)
   printf 'package=%q\npackage_version=%q\nrevision=%q\nversion_path=%q\ncommit_path=%q\nbaseline_stamp=%q\n' \
     "$package" "$package_version" "$revision" "$version_path" "$commit_path" "$baseline_stamp"
   printf 'manifest=(\n'
@@ -477,10 +559,23 @@ find "$stage" \( -type f -o -type l \) -printf '%P\0' | sort -z > "$scratch/path
 } > "$scratch/inspect"
 
 if [[ $target_mode == --root ]]; then
-  bash "$scratch/inspect" "$target" || fail 'local inspection failed'
+  bash "$scratch/inspect" "$target" 2>/dev/null || fail 'local inspection failed'
 else
-  ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -- "$target" 'bash -s -- /' < "$scratch/inspect" || fail 'remote inspection failed'
+  ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -- "$target" 'bash -s -- /' < "$scratch/inspect" 2>/dev/null ||
+    fail 'remote inspection failed'
 fi > "$scratch/report"
-cat -- "$scratch/report"
-if grep -q '^DRIFT ' "$scratch/report"; then exit 1; fi
-printf 'No drift\n'
+[[ $(tail -n 1 -- "$scratch/report") == END ]] || fail 'incomplete inspection report'
+sed -n 's/^[BQ]//p' "$scratch/report" > "$scratch/public"
+status=0
+if grep -q '^DRIFT ' "$scratch/public"; then status=1; fi
+if (( status == 0 )); then printf 'BNo drift\n' >> "$scratch/report"; fi
+
+# Publish atomically without overwriting an existing file or following a link.
+private_tmp=$(mktemp -- "${report_dir%/}/.instantnoodlep-drift.XXXXXXXX") ||
+  fail 'cannot stage private report'
+chmod 600 -- "$private_tmp" || fail 'cannot protect private report'
+sed -n 's/^[BP]//p' "$scratch/report" > "$private_tmp"
+ln -T -- "$private_tmp" "$private_report" || fail 'cannot publish private report'
+cat -- "$scratch/public"
+if (( status == 0 )); then printf 'No drift\n'; fi
+exit "$status"
