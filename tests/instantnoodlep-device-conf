@@ -1,31 +1,154 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Checks device.conf against the rules upstream bin/omamobile load_device
-# enforces (upstream bin/omamobile:102-125), so a descriptor the phone's
-# tooling would refuse never lands. Issue #8.
-#   - every non-blank, non-comment line is a bare KEY=value: nothing may
-#     trail the value (load_device dies with "not a KEY=value line")
+# Checks device.conf against upstream bin/omamobile load_device, so a
+# descriptor upstream would refuse never lands. Issue #8.
+#
+# The line forms and the BOOT_METHOD=qcom-abl checks below are a copy of
+# upstream's loader (shared checks included), from
+# https://github.com/derekross/omamobile/blob/c6d21721179ec715f586e9ed1d966704ba8b7575/bin/omamobile#L113-L260
+# at commit c6d21721179ec715f586e9ed1d966704ba8b7575, read 2026-12-05.
+# Only die() became fail() and the paths point at this repository.
+#   - every non-blank, non-comment line is a bare KEY=value in the two
+#     upstream forms: nothing may trail the value
 #   - the repo copy and the package copy are byte-identical
+#   - BOOT_METHOD=qcom-abl passes upstream's branch for this ABL
 #   - UFS_RW names userdata and no _a partition, super or vbmeta
+#   - every key in device.conf is an upstream key; local keys live in
+#     device-local.conf and are not upstream ones
 set -euo pipefail
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 A=$ROOT/device/instantnoodlep/device.conf
 B=$ROOT/packages/omamobile-device-instantnoodlep/device.conf
+L=$ROOT/device/instantnoodlep/device-local.conf
 fail() { echo "not ok - $*" >&2; exit 1; }
 
 cmp -s "$A" "$B" || fail "device.conf copies differ: $A vs $B"
 
-n=0
-while IFS= read -r line || [[ -n $line ]]; do
-  n=$((n + 1))
-  [[ -z $line || $line == \#* ]] && continue
-  [[ $line =~ ^[A-Z_][A-Z0-9_]*=(\"[^\"]*\"|[^[:space:]\"#]*)$ ]] \
-    || fail "$A:$n: not a bare KEY=value line (trailing text?): $line"
-done <"$A"
+# Upstream load_device's two line forms, verbatim.
+quoted='^([A-Z][A-Z0-9_]*)="([^"$`\\]*)"$'
+bare='^([A-Z][A-Z0-9_]*)=([^"$`\\'"'"'[:space:]]*)$'
 
-ufs=$(sed -n 's/^UFS_RW="\(.*\)"$/\1/p' "$A")
-[[ " $ufs " == *" userdata "* ]] || fail "UFS_RW must list userdata: $ufs"
-for p in $ufs; do
-  [[ $p == *_a || $p == super || $p == vbmeta* ]] && fail "UFS_RW must not name $p"
+# parse_conf FILE ARRAY: the upstream line loop, loading FILE into ARRAY.
+parse_conf() {
+  local file=$1 line n=0
+  local -n out=$2
+  out=()
+  while IFS= read -r line || [[ -n $line ]]; do
+    n=$((n + 1))
+    [[ $line =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    if [[ $line =~ $quoted || $line =~ $bare ]]; then
+      out[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]}
+    else
+      fail "$file:$n: not a KEY=value line (upstream load_device form): $line"
+    fi
+  done <"$file"
+}
+
+declare -A D=() LOCAL=()
+parse_conf "$A" D
+
+# --- upstream load_device, BOOT_METHOD=qcom-abl branch (bin/omamobile:177-190) ---
+[[ ${D[BOOT_METHOD]-} == qcom-abl ]] \
+  || fail "BOOT_METHOD must be qcom-abl for this ABL, not '${D[BOOT_METHOD]-unset}'"
+[[ ${D[CODENAME]-} == instantnoodlep ]] \
+  || fail "CODENAME=${D[CODENAME]-} does not match the directory instantnoodlep"
+for key in CODENAME SOC PACKAGE DTB BOOT_IMAGES UFS_RW INITRAMFS_INIT PANEL_SIZE; do
+  [[ -n ${D[$key]-} ]] || fail "$key is missing (upstream qcom-abl requires it)"
 done
-echo "ok - device.conf: bare KEY=value lines, copies identical, UFS_RW slot-B only"
+
+# --- upstream shared checks (bin/omamobile:132-157 and 225-259) ---
+UFS_RW_ALLOWED="boot_b init_boot_b vendor_boot_b vendor_kernel_boot_b dtbo_b userdata"
+rw=${D[UFS_RW]-}
+rw_chars='^[a-z0-9_ ]+$'
+[[ $rw =~ $rw_chars ]] \
+  || fail "UFS_RW may hold only partition names ([a-z0-9_]) separated by spaces: $rw"
+seen=" "
+for p in $rw; do
+  [[ $p == *_b || $p == userdata ]] \
+    || fail "UFS_RW may hold only *_b partitions and userdata, not $p"
+  [[ " $UFS_RW_ALLOWED " == *" $p "* ]] \
+    || fail "UFS_RW may hold only slot B boot images ($UFS_RW_ALLOWED), not $p"
+  [[ $seen != *" $p "* ]] || fail "UFS_RW names $p twice"
+  seen+="$p "
+done
+[[ $seen == *" userdata "* ]] || fail "UFS_RW must include userdata: $rw"
+luns_re='^sd[b-z]( sd[b-z])*$'
+[[ -z ${D[UFS_RW_LUNS]-} || ${D[UFS_RW_LUNS]} =~ $luns_re ]] \
+  || fail "UFS_RW_LUNS may hold only disk names sdb to sdz: ${D[UFS_RW_LUNS]}"
+
+boot_images=${D[BOOT_IMAGES]-}
+seen=" "
+for p in $boot_images; do
+  [[ $p == boot ]] || fail "qcom-abl BOOT_IMAGES may hold only boot, not $p"
+  [[ $seen != *" $p "* ]] || fail "BOOT_IMAGES names $p twice"
+  [[ " ${D[UFS_RW]} " == *" ${p}_b "* ]] || fail "${p}_b is not in UFS_RW"
+  seen+="$p "
+done
+[[ $seen == *" boot "* ]] || fail "BOOT_IMAGES must include boot"
+
+avb=" "
+for p in ${D[AVB_FOOTERS]-}; do
+  [[ $p =~ ^([a-z_]+):(0x[0-9a-f]{1,10}|[1-9][0-9]{0,11})$ ]] \
+    || fail "AVB_FOOTERS entries are image:partition_size, not $p"
+  [[ " $boot_images " == *" ${BASH_REMATCH[1]} "* ]] \
+    || fail "AVB_FOOTERS names ${BASH_REMATCH[1]}, which is not in BOOT_IMAGES"
+  [[ $avb != *" ${BASH_REMATCH[1]} "* ]] || fail "AVB_FOOTERS names ${BASH_REMATCH[1]} twice"
+  (( BASH_REMATCH[2] > 0 && BASH_REMATCH[2] % 4096 == 0 )) \
+    || fail "AVB_FOOTERS: ${BASH_REMATCH[1]}'s partition size must be a positive multiple of 4096"
+  avb+="${BASH_REMATCH[1]} "
+done
+if [[ -n ${D[AVB_FOOTERS]-} ]]; then
+  [[ ${D[AVB_ROLLBACK_INDEX]-} =~ ^[0-9]+$ ]] \
+    || fail "AVB_FOOTERS needs AVB_ROLLBACK_INDEX (a number)"
+  [[ ${D[AVB_SECURITY_PATCH]-} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] \
+    || fail "AVB_FOOTERS needs AVB_SECURITY_PATCH (YYYY-MM-DD)"
+elif [[ -n ${D[AVB_ROLLBACK_INDEX]-}${D[AVB_SECURITY_PATCH]-} ]]; then
+  fail "AVB_ROLLBACK_INDEX and AVB_SECURITY_PATCH belong with AVB_FOOTERS"
+fi
+case ${D[INSTALL_SLOT]-b} in
+  b) [[ -z ${D[INSTALL_ACTIVE_SLOTS]+x} ]] || fail "INSTALL_ACTIVE_SLOTS belongs with INSTALL_SLOT=active" ;;
+  active)
+    [[ ${D[INSTALL_ACTIVE_SLOTS]-} =~ ^(a|b|a\ b|b\ a)$ ]] \
+      || fail "INSTALL_SLOT=active needs INSTALL_ACTIVE_SLOTS: a, b, or a b" ;;
+  *) fail "INSTALL_SLOT is active or b, not '${D[INSTALL_SLOT]-}'" ;;
+esac
+
+# --- key ownership ---
+[[ -f $L ]] || fail "no device-local.conf: local keys belong there"
+parse_conf "$L" LOCAL
+# Every descriptor key upstream defines at the commit above:
+# docs/RELEASES.md section 3.1-3.2 (the key table and "Keys to add later"),
+# the D[KEY]/DEV_KEY reads in bin/, tools/ and packages/, and load_device.
+UPSTREAM_KEYS="AVB_FOOTERS AVB_ROLLBACK_INDEX AVB_SECURITY_PATCH BASE
+BOOT_IMAGES BOOTLOADER_SLOT_PROBE BOOT_METHOD BOOT_UPDATE_AUTO_WRITE
+BRINGUP_PROBE BULK_RX BULK_TX CMDLINE CODENAME COMPATIBLE DTB DTBO_BOARD_ID
+DTBO_BOARD_REV DTBO_SOURCE DTB_OVERLAYS FACTORY_PRODUCT FASTBOOT_BUTTONS
+FIRMWARE_MAP INITRAMFS_FB_WAIT INITRAMFS_I2C_TOOLS INITRAMFS_INIT
+INITRAMFS_MODULES INITRAMFS_ROOT_LABEL INITRAMFS_ROOT_MODE
+INITRAMFS_USB_RECOVERY INSTALL_ACTIVE_SLOTS INSTALL_FREE_GB
+INSTALL_KEYS_FASTBOOT INSTALL_KEYS_RESTART INSTALL_LINK INSTALL_SLOT
+KERNEL_OFFSET MAIN_LUN NAME NV_BACKUP_EXTRA NV_PARTS OMAMOBILE_SLOT
+OS_PATCH_LEVEL OS_VERSION PACKAGE PAGESIZE PANEL_SIZE QUERY RAMDISK_OFFSET
+ROOTFS_PACKAGES SECOND_OFFSET SIMPLEFB_TRIG_CON SIMPLEFB_TRIG_LINES
+SLOT_B_MARK SOC SOC_COMPATIBLE SOC_IDS TAGS_OFFSET TUNING UFS_RW UFS_RW_LUNS
+USB_PRODUCT USB_SWITCH USERDATA_FS VENDOR_CMDLINE VENDOR_PAGESIZE WAKE"
+UPSTREAM_KEYS=${UPSTREAM_KEYS//$'\n'/ }
+for k in "${!D[@]}"; do
+  [[ " $UPSTREAM_KEYS " == *" $k "* ]] \
+    || fail "device.conf: $k is not an upstream key at the commit; move it to device-local.conf"
+done
+for k in "${!L[@]}"; do
+  [[ " $UPSTREAM_KEYS " != *" $k "* ]] \
+    || fail "device-local.conf: $k is upstream-defined; keep it in device.conf"
+done
+
+# device.conf is the upstream view; device-local.conf adds what qcom-abl cannot
+# express: the dtbo image and its AVB footer.
+combined=" ${D[BOOT_IMAGES]-} ${LOCAL[BOOT_IMAGES_EXTRA]-} "
+[[ $combined == *" boot "* && $combined == *" dtbo "* ]] \
+  || fail "device.conf + device-local.conf must keep boot and dtbo as boot images: $combined"
+combined_avb="${D[AVB_FOOTERS]-} ${LOCAL[AVB_FOOTERS_EXTRA]-}"
+[[ $combined_avb == *"boot:0x6000000"* && $combined_avb == *"dtbo:0x1800000"* ]] \
+  || fail "device.conf + device-local.conf must keep both AVB footers: $combined_avb"
+
+echo "ok - device.conf: upstream load_device forms and qcom-abl checks pass, copies identical, local dtbo keys in device-local.conf"
