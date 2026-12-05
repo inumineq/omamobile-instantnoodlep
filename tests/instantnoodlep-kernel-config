@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+if [[ $# != 2 ]]; then
+    echo "Usage: $0 EXPORTED_DAILY_KERNEL_SOURCE ORIGINAL_DAILY_CONFIG" >&2
+    exit 2
+fi
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+source=$(realpath -- "$1")
+reference=$(realpath -- "$2")
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+unset KCONFIG_CONFIG KBUILD_OUTPUT
+export LC_ALL=C
+
+make_config=(make -s -C "$source" O="$work" ARCH=arm64 LLVM=1 LOCALVERSION=)
+"${make_config[@]}" defconfig
+mv -- "$work/.config" "$work/base.config"
+(
+    cd -- "$work"
+    "$source/scripts/kconfig/merge_config.sh" -m -Q -O "$work" \
+        base.config "$root/device/instantnoodlep/kernel-daily.config"
+)
+"${make_config[@]}" olddefconfig
+
+# Drop only the generated kernel banner and numeric/text tool version values.
+# Keep local release and every feature/capability probe in the comparison.
+normalize() {
+    sed -E '/^# Linux\/arm64 .* Kernel Configuration$/d;
+        /^CONFIG_(CC_VERSION_TEXT|GCC_VERSION|CLANG_VERSION|AS_VERSION|LD_VERSION|LLD_VERSION|RUSTC_VERSION|RUSTC_LLVM_VERSION|RUSTC_LLVM_MAJOR_VERSION|PAHOLE_VERSION)=/d' "$1"
+}
+
+normalize "$reference" > "$work/expected"
+normalize "$work/.config" > "$work/actual"
+diff -u "$work/expected" "$work/actual"
+echo "ok - daily config matches the original apart from version metadata"

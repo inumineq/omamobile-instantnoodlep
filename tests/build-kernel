@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+repo=$work/kernel
+mkdir "$repo" "$work/bin"
+git -C "$repo" init -q
+cat > "$repo/Makefile" <<'MAKE'
+.RECIPEPREFIX := >
+dtb := qcom/sm8250-oneplus-instantnoodlep.dtb
+release := 7.3.0-test
+
+olddefconfig:
+> test "$(ARCH):$(LLVM):$(LOCALVERSION)" = arm64:1:
+> test "$(KBUILD_BUILD_USER):$(KBUILD_BUILD_HOST):$(KBUILD_BUILD_VERSION)" = kbuild:kbuild:1
+> test "$(KBUILD_BUILD_TIMESTAMP)" = '1970-01-01 00:00:00 UTC'
+> test -f "$(O)/.config"
+
+Image.gz:
+> mkdir -p "$(O)/arch/arm64/boot" "$(O)/include/config"
+> python3 -c 'import sys; h = bytearray(64); h[16:24] = int(sys.argv[1], 0).to_bytes(8, "little"); h[56:60] = b"ARM\x64"; sys.stdout.buffer.write(h)' "$(TEST_IMAGE_SIZE)" > "$(O)/arch/arm64/boot/Image"
+> gzip -n -c "$(O)/arch/arm64/boot/Image" > "$(O)/arch/arm64/boot/Image.gz"
+> echo "$(release)" > "$(O)/include/config/kernel.release"
+
+$(dtb):
+> mkdir -p "$(O)/arch/arm64/boot/dts/qcom"
+> echo dtb > "$(O)/arch/arm64/boot/dts/$(dtb)"
+
+modules:
+> true
+
+modules_install:
+> mkdir -p "$(INSTALL_MOD_PATH)/lib/modules/$(release)"
+> ln -s "$(O)" "$(INSTALL_MOD_PATH)/lib/modules/$(release)/build"
+> echo module > "$(INSTALL_MOD_PATH)/lib/modules/$(release)/fixture.ko"
+MAKE
+
+cat > "$work/bin/clang" <<'CLANG'
+#!/usr/bin/env sh
+printf '%s\n' 'clang version 23.1.3 (fixture identity)' 'Target: fixture'
+CLANG
+chmod +x "$work/bin/clang"
+export PATH="$work/bin:$PATH"
+git -C "$repo" add Makefile
+tree=$(git -C "$repo" write-tree)
+commit=$(git -C "$repo" -c user.name=Fixture -c user.email=fixture \
+    commit-tree "$tree" -m fixture)
+printf '%s\n' 'CONFIG_LOCALVERSION="-test"' > "$work/input.config"
+
+build=$root/scripts/build-kernel
+TEST_IMAGE_SIZE=0x2b60000 "$build" "$repo" "$commit" "$work/input.config" "$work/pass" > "$work/pass.log"
+(
+    cd -- "$work/pass/artifacts"
+    grep -Fx "commit=$commit" manifest.txt
+    grep -Fx 'clang=clang version 23.1.3 (fixture identity)' manifest.txt
+    grep -Fx 'image_size=0x2b60000' manifest.txt
+    sed -n '/^[0-9a-f]\{64\}  /p' manifest.txt | sha256sum --strict -c -
+    printf '%s\n' 'lib/modules/7.3.0-test/' 'lib/modules/7.3.0-test/fixture.ko' > "$work/expected"
+    tar -tf modules-7.3.0-test.tar.zst > "$work/entries"
+    diff -u "$work/expected" "$work/entries"
+)
+if TEST_IMAGE_SIZE=0x2b70000 "$build" "$repo" "$commit" "$work/input.config" "$work/fail" > "$work/fail.log" 2>&1; then
+    echo "not ok - oversized Image accepted" >&2
+    exit 1
+fi
+grep -F 'arm64 image_size 0x2b70000 outside allowed range' "$work/fail.log"
+test ! -e "$work/fail/artifacts/manifest.txt"
+echo "ok - kernel artifact hashes, module layout and image size ceiling"
