@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+usage() {
+  printf '%s\n' 'Usage: instantnoodlep-drift [--ref REF] (--root DIR | --ssh HOST)' \
+    'Baseline defaults to the local origin/main ref. Run git fetch origin to refresh it.' \
+    'Reports system and global user enablement links, payload drift and unowned paths.' \
+    'Exit status: 0 clean, 1 drift, 2 usage or inspection error.'
+}
+
+fail() { printf 'instantnoodlep-drift: %s\n' "$*" >&2; exit 2; }
+
+# Compare the generated RTC helper independently of its build timestamp.
+payload_hash() {
+  local path=$1 input=$2 hash
+  if [[ $path == usr/bin/omamobile-rtc-offset ]]; then
+    hash=$(sed -E 's/^(FLOOR=\$\{OMAMOBILE_RTC_OFFSET_FLOOR:-)[0-9]+\}$/\1BUILD_EPOCH}/' "$input" | sha256sum) || return
+  else
+    hash=$(sha256sum < "$input") || return
+  fi
+  printf '%s' "${hash%% *}"
+}
+
+# This function also runs on the SSH host. Inputs are the baseline manifest
+# and a root path. Only metadata and paths leave the inspected filesystem.
+inspect() {
+  local root path kind expected mode actual installed='' commit='unavailable' db
+  local -A owned=()
+  cd -P -- "$1" || fail 'cannot enter target root'
+  root=$PWD
+  shopt -s nullglob
+  export LC_ALL=C
+
+  # Resolve parent directories within the selected root. A leaf symlink is
+  # compared as a link and is never opened as a file.
+  check_parent() {
+    local resolved
+    resolved=$(realpath -m -- "${1%/*}") || fail 'cannot resolve target directory'
+    [[ $root == / || $resolved == "$root" || $resolved == "$root/"* ]] ||
+      fail 'target directory resolves outside the selected root'
+  }
+
+  db=var/lib/pacman/local
+  check_parent "$db/."
+  [[ -d $db && -r $db && -x $db ]] || fail 'cannot read the local pacman database'
+  local entry name version file_list actual_mode
+  for entry in "$db"/*; do
+    [[ -d $entry ]] || continue
+    check_parent "$entry/files"
+    [[ -f $entry/files && ! -L $entry/files && -r $entry/files ]] || fail 'invalid pacman file list'
+    file_list=$(awk '/^%FILES%$/ {files=1; next} /^$/ {files=0} files' "$entry/files")
+    while IFS= read -r path && [[ -n $path ]]; do
+      [[ $path == */ ]] || owned["$path"]=1
+    done < <(printf '%s\n' "$file_list")
+    if [[ $entry == "$db/$package-"* ]]; then
+      [[ -f $entry/desc && ! -L $entry/desc ]] || fail 'invalid pacman package metadata'
+      name=$(awk '/^%NAME%$/ {getline; print; exit}' "$entry/desc")
+      [[ $name == "$package" ]] || continue
+      version=$(awk '/^%VERSION%$/ {getline; print; exit}' "$entry/desc")
+      [[ $version =~ ^[[:alnum:].+_:-]+$ && -z $installed ]] || fail 'invalid or duplicate device package version'
+      installed=$version
+    fi
+  done
+
+  printf 'Baseline %s %s\n' "$revision" "$package_version"
+  printf 'Installed package %s\n' "${installed:-absent}"
+  if [[ $installed != "$package_version" ]]; then
+    printf 'DRIFT package-version expected %s found %s\n' "$package_version" "${installed:-absent}"
+  fi
+
+  path=$commit_path
+  check_parent "$path"
+  if [[ -f $path && ! -L $path ]]; then
+    commit=$(cat -- "$path")
+    [[ $commit =~ ^([[:xdigit:]]{40}|[[:xdigit:]]{64})$ ]] || commit='invalid'
+    if [[ -z $baseline_stamp && $commit != "$revision" ]]; then
+      printf 'DRIFT package-commit expected %s found %s\n' "$revision" "$commit"
+    fi
+  fi
+  printf 'Installed package commit %s\n' "$commit"
+
+  while IFS= read -r -d '' path &&
+        IFS= read -r -d '' kind &&
+        IFS= read -r -d '' expected &&
+        IFS= read -r -d '' mode; do
+    check_parent "$path"
+    if [[ ! -e $path && ! -L $path ]]; then
+      printf 'DRIFT missing /%q\n' "$path"
+    elif [[ $kind == link && -L $path ]]; then
+      IFS= read -r -d '' actual < <(readlink -z -- "$path") || fail 'cannot read target link'
+      [[ $actual == "$expected" ]] || printf 'DRIFT changed /%q\n' "$path"
+    elif [[ $kind == file && -f $path && ! -L $path ]]; then
+      # Report an internally consistent old version once. Check a missing
+      # or independently modified version file like any other payload file.
+      if [[ $path == "$version_path" && -n $installed && $installed != "$package_version" ]] &&
+         cmp -s -- "$path" <(printf '%s\n' "${installed%-*}" | sed -E 's/^[0-9]+://'); then
+        expected=$(payload_hash "$path" "$path")
+      fi
+      actual=$(payload_hash "$path" "$path")
+      actual_mode=$(stat -c '%a' -- "$path")
+      if [[ $actual != "$expected" || $actual_mode != "$mode" ]]; then
+        printf 'DRIFT changed /%q\n' "$path"
+      fi
+    else
+      printf 'DRIFT changed /%q\n' "$path"
+    fi
+  done < <(printf '%s\0' "${manifest[@]}")
+
+  local -a scan=()
+  for path in etc usr/lib; do
+    check_parent "$path/."
+    [[ ! -L $path ]] || fail 'inventory directory is a symbolic link'
+    if [[ -d $path ]]; then scan+=("$path"); fi
+  done
+  if (( ${#scan[@]} )); then
+    find "${scan[@]}" \( -type f -o -type l \) -print0 | sort -z |
+      while IFS= read -r -d '' path; do
+        [[ ${owned[$path]+yes} ]] || printf 'DRIFT unowned /%q\n' "$path"
+      done
+  fi
+
+  scan=()
+  for path in {etc,usr/lib,usr/local/lib,run}/systemd/{system,user}; do
+    check_parent "$path/."
+    [[ ! -L $path ]] || fail 'unit directory is a symbolic link'
+    if [[ -d $path ]]; then scan+=("$path"); fi
+  done
+  if (( ${#scan[@]} )); then
+    find "${scan[@]}" -mindepth 2 -type l -print0 | sort -z |
+      while IFS= read -r -d '' path; do
+        case ${path%/*} in
+          *.wants|*.requires|*.upholds)
+            [[ $(readlink -- "$path") == /dev/null ]] || printf 'Enabled link /%q\n' "$path"
+            ;;
+        esac
+      done
+  fi
+}
+
+ref=origin/main
+target_mode=''
+target=''
+while (( $# )); do
+  case $1 in
+    --help|-h) usage; exit 0 ;;
+    --ref) (( $# >= 2 )) || fail 'missing baseline ref'; ref=$2 ;;
+    --root|--ssh)
+      [[ -z $target_mode && $# -ge 2 && -n $2 ]] || fail 'select one target with --root or --ssh'
+      target_mode=$1 target=$2
+      ;;
+    *) fail 'unknown option (see --help)' ;;
+  esac
+  shift 2
+done
+[[ -n $target_mode ]] || fail 'select a target with --root or --ssh'
+
+export LC_ALL=C
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+package=omamobile-device-instantnoodlep
+package_dir=packages/$package
+version_path=usr/share/omamobile/device-instantnoodlep/version
+commit_path=usr/share/omamobile/device-instantnoodlep/commit
+
+scratch_parent=$(realpath -e -- "${TMPDIR:-/tmp}") || fail 'invalid scratch directory'
+if [[ $target_mode == --root ]]; then
+  target=$(realpath -e -- "$target") || fail 'invalid target root'
+  [[ -d $target ]] || fail 'target root must be a directory'
+  [[ $target != / ]] || fail 'offline root must be a directory other than /'
+  [[ $scratch_parent != "$target" && $scratch_parent != "$target/"* ]] ||
+    fail 'set TMPDIR to a directory outside the offline target root'
+fi
+scratch=$(mktemp -d -- "$scratch_parent/instantnoodlep-drift.XXXXXXXX") || fail 'cannot create local scratch directory'
+trap 'rm -rf -- "$scratch"' EXIT
+trap 'exit 2' ERR
+
+revision=$(git -C "$repo" rev-parse --verify --end-of-options "$ref^{commit}") || fail 'cannot resolve baseline ref'
+git -C "$repo" archive "$revision" "$package_dir" | tar -xf - -C "$scratch" || fail 'cannot extract baseline package'
+source_dir=$scratch/$package_dir
+stage=$scratch/stage
+TMPDIR=$scratch "$source_dir/install" "$stage" || fail 'cannot stage baseline package'
+package_version=$(
+  cd -- "$source_dir"
+  source ./PKGBUILD
+  printf '%s%s-%s' "${epoch:+$epoch:}" "$pkgver" "$pkgrel"
+)
+baseline_stamp=''
+if [[ -f $stage/$commit_path ]]; then baseline_stamp=present; fi
+find "$stage" \( -type f -o -type l \) -printf '%P\0' | sort -z > "$scratch/paths"
+{
+  printf 'set -euo pipefail\n'
+  declare -f fail payload_hash inspect
+  printf 'package=%q\npackage_version=%q\nrevision=%q\nversion_path=%q\ncommit_path=%q\nbaseline_stamp=%q\n' \
+    "$package" "$package_version" "$revision" "$version_path" "$commit_path" "$baseline_stamp"
+  printf 'manifest=(\n'
+  while IFS= read -r -d '' path; do
+    if [[ -L $stage/$path ]]; then
+      IFS= read -r -d '' link < <(readlink -z -- "$stage/$path") || fail 'cannot read baseline link'
+      printf '%q link %q %q\n' "$path" "$link" ''
+    else
+      hash=$(payload_hash "$path" "$stage/$path")
+      mode=$(stat -c '%a' -- "$stage/$path")
+      printf '%q file %q %q\n' "$path" "$hash" "$mode"
+    fi
+  done < "$scratch/paths"
+  printf ')\ninspect "$1"\n'
+} > "$scratch/inspect"
+
+if [[ $target_mode == --root ]]; then
+  bash "$scratch/inspect" "$target" || fail 'local inspection failed'
+else
+  ssh -- "$target" 'bash -s -- /' < "$scratch/inspect" || fail 'remote inspection failed'
+fi > "$scratch/report"
+cat -- "$scratch/report"
+if grep -q '^DRIFT ' "$scratch/report"; then exit 1; fi
+printf 'No drift\n'
