@@ -11,3 +11,10 @@ bench's SSH and fastboot argv contract using `answers/` and `sys/`. It logs
 argv to `calls`. Override a getvar answer by copying a replacement into the
 scratch directory with the corresponding filename. See `tests/instantnoodlep-bench`
 for initialization and failure injection.
+
+[V] Point `BENCH_USB_SYSFS` at a scratch USB inventory under
+`FAKE_PHONE_DIR`. The runner creates host-side USB interface attributes
+there when the fake phone enters fastboot and removes them on handoff.
+Image basenames select responsive and unresponsive bootloaders, missing
+or delayed SSH, and an unavailable USB inventory. See
+`tests/instantnoodlep-bench` for the expected outcomes.

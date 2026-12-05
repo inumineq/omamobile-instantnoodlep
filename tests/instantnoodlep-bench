@@ -6,11 +6,13 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 tool=${TOOL:-$root/tools/instantnoodlep-bench}
 runner=$root/tests/fixtures/fake-phone/run
 tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
+trap 'if [[ -f $tmp/phone/linger-pid ]]; then kill "$(<"$tmp/phone/linger-pid")" 2>/dev/null || :; fi; rm -rf -- "$tmp"' EXIT
+statuses() { awk '{print $1, $2}' "$1"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 
 export BENCH_HOST=fake-phone
 export FAKE_PHONE_DIR=$tmp/phone
+export BENCH_USB_SYSFS=$FAKE_PHONE_DIR/usb
 mkdir "$FAKE_PHONE_DIR"
 printf 'daily\n' >"$FAKE_PHONE_DIR/mode"
 printf '1\n' >"$FAKE_PHONE_DIR/generation"
@@ -32,14 +34,14 @@ pid=$!
 status=0
 { wait "$pid" || status=$?; } 2>/dev/null
 [[ $status == 137 && $(<"$tmp/state/item-pass") == 'pass '* ]] || fail 'restart fixture interrupted the wrong phase'
-[[ $(<"$tmp/first") == $'freeze invalid-no-kernel-handover\nfail fail' ]] || fail 'initial dispositions'
+[[ $(statuses "$tmp/first") == $'freeze invalid-no-kernel-handover\nfail fail' ]] || fail 'initial dispositions'
 status=0
 "$tool" "${args[@]}" >"$tmp/resumed" || status=$?
-[[ $status == 1 && $(<"$tmp/resumed") == $'freeze invalid-no-kernel-handover\nfail fail\npass pass' ]] ||
+[[ $status == 1 && $(statuses "$tmp/resumed") == $'freeze invalid-no-kernel-handover\nfail fail\npass pass' ]] ||
   fail 'resumed dispositions'
 [[ $(<"$FAKE_PHONE_DIR/mode") == daily ]] || fail 'daily did not return'
-[[ $(rg -c '^fastboot boot ' "$FAKE_PHONE_DIR/calls") == 3 &&
-   $(rg -c ' test -[re] /sys/' "$FAKE_PHONE_DIR/calls") == 2 ]] || fail 'run was repeated or freeze ran checks'
+[[ $(grep -Ec '^fastboot boot ' "$FAKE_PHONE_DIR/calls") == 3 &&
+   $(grep -Ec ' test -[re] /sys/' "$FAKE_PHONE_DIR/calls") == 2 ]] || fail 'run was repeated or freeze ran checks'
 printf 'ok - three items, freeze invalid, failed check retained, interrupted queue resumed\n'
 
 before=$(wc -l <"$FAKE_PHONE_DIR/calls")
@@ -67,7 +69,7 @@ for bad in 'current-slot:a' 'slot-successful:b:no' 'slot-unbootable:b:yes'; do
     >"$tmp/out" 2>"$tmp/error" || status=$?
   [[ $status == 2 && $(<"$tmp/error") == 'Daily system unconfirmed after freeze.'* ]] ||
     fail "unsafe preflight failed to stop for $key"
-  if rg -q '^fastboot (boot |reboot)' "$FAKE_PHONE_DIR/calls"; then
+  if grep -Eq '^fastboot (boot |reboot)' "$FAKE_PHONE_DIR/calls"; then
     fail "unsafe slot allowed boot for $key"
   fi
   rm -- "$answer"
@@ -87,10 +89,151 @@ status=0
   fail 'unresponsive bootloader did not leave an invalid pending item'
 printf 'daily\n' >"$FAKE_PHONE_DIR/mode"
 printf '9\n' >"$FAKE_PHONE_DIR/generation"
-before=$(rg -c '^fastboot boot ' "$FAKE_PHONE_DIR/calls")
+before=$(grep -Ec '^fastboot boot ' "$FAKE_PHONE_DIR/calls")
 status=0
 "$tool" "$runner" "$tmp/frozen-queue" "$tmp/frozen" daily-k3 1 >"$tmp/out" || status=$?
-[[ $status == 1 && $(<"$tmp/out") == 'freeze invalid-no-kernel-handover' &&
-   $(rg -c '^fastboot boot ' "$FAKE_PHONE_DIR/calls") == "$before" ]] ||
+[[ $status == 1 && $(statuses "$tmp/out") == 'freeze invalid-no-kernel-handover' &&
+   $(grep -Ec '^fastboot boot ' "$FAKE_PHONE_DIR/calls") == "$before" ]] ||
   fail 'resuming after hard freeze repeated or lost the invalid item'
 printf 'ok - fully frozen bootloader stops the queue until daily recovery\n'
+
+# Recovery cannot determine whether a candidate ran from USB loss alone.
+printf 'no ssh\n' >"$tmp/no-ssh.img"
+sum=$(sha256sum <"$tmp/no-ssh.img")
+printf 'no-ssh\tno-ssh.img\t%s\tram-candidate\tpass\n' "${sum%% *}" >"$tmp/no-ssh-queue"
+status=0
+"$tool" "$runner" "$tmp/no-ssh-queue" "$tmp/no-ssh" daily-k3 1 \
+  >"$tmp/out" 2>"$tmp/error" || status=$?
+[[ $status == 2 && ! -s $tmp/out && $(<"$FAKE_PHONE_DIR/mode") == ram-no-ssh &&
+   $(<"$tmp/no-ssh/item-no-ssh") == 'invalid-no-ram-ssh '* ]] || fail 'missing RAM SSH was misclassified'
+printf 'daily\n' >"$FAKE_PHONE_DIR/mode"
+printf '10\n' >"$FAKE_PHONE_DIR/generation"
+status=0
+"$tool" "$runner" "$tmp/no-ssh-queue" "$tmp/no-ssh" daily-k3 1 >"$tmp/out" || status=$?
+[[ $status == 1 && $(statuses "$tmp/out") == 'no-ssh invalid-no-ram-ssh' ]] || fail 'invalid disposition was lost on resume'
+grep -Fq 'ask owner whether kernel text appeared on screen' "$tmp/no-ssh/item-no-ssh" ||
+  fail 'invalid disposition did not retain the owner observation note'
+grep -Fq 'pass pass ssh_seconds=' "$tmp/resumed" || fail 'resumed output lost SSH timing'
+printf 'ok - disappearing fastboot and missing RAM SSH leave kernel execution unconfirmed\n'
+
+# Recreate a pending run with no SSH through its first recovery window.
+printf 'daily\n' >"$FAKE_PHONE_DIR/mode"
+: >"$FAKE_PHONE_DIR/calls"
+status=0
+"$tool" "$runner" "$tmp/no-ssh-queue" "$tmp/late-resume" daily-k3 1 \
+  >"$tmp/out" 2>"$tmp/error" || status=$?
+[[ $status == 2 && $(<"$tmp/late-resume/item-no-ssh") == 'invalid-no-ram-ssh '* ]] ||
+  fail 'resume fixture did not leave a pending invalid disposition'
+cp -r "$tmp/late-resume" "$tmp/legacy-resume"
+read -r _ baseline _ <"$tmp/legacy-resume/item-no-ssh"
+printf 'fail-no-ram-ssh %s unobserved unobserved old-note\n' "$baseline" >"$tmp/legacy-resume/item-no-ssh"
+for resume_state in late-resume legacy-resume; do
+  printf 'ram-no-ssh\n' >"$FAKE_PHONE_DIR/mode"
+  : >"$FAKE_PHONE_DIR/resume-ssh"
+  timing='[0-9]+'
+  if [[ $resume_state == legacy-resume ]]; then
+    timing=unobserved
+    printf 'daily-first\n' >"$FAKE_PHONE_DIR/resume-ssh"
+  fi
+  "$tool" "$runner" "$tmp/no-ssh-queue" "$tmp/$resume_state" daily-k3 1 >"$tmp/out" ||
+    fail "$resume_state did not check the late candidate"
+  grep -Eq "^no-ssh pass ssh_seconds=$timing ssh_timing=late upload_seconds=" "$tmp/out" ||
+    fail "$resume_state lost the timing or the updated disposition"
+done
+[[ $(grep -Ec '^fastboot boot ' "$FAKE_PHONE_DIR/calls") == 1 &&
+   $(grep -Ec ' test -r /sys/' "$FAKE_PHONE_DIR/calls") == 2 &&
+   $(<"$FAKE_PHONE_DIR/mode") == daily ]] || fail 'resume re-booted the image or skipped checks'
+printf 'ok - pending current and legacy records run late checks when candidate SSH appears on resume\n'
+
+printf 'good image\n' >"$tmp/checksum.img"
+sum=$(sha256sum <"$tmp/checksum.img")
+printf 'checksum\tchecksum.img\t%s\tram-candidate\tpass\n' "${sum%% *}" >"$tmp/checksum-queue"
+for change in replace delete; do
+  printf 'good image\n' >"$tmp/checksum.img"
+  printf '%s\n' "$tmp/checksum.img" >"$FAKE_PHONE_DIR/$change-image"
+  : >"$FAKE_PHONE_DIR/calls"
+  status=0
+  "$tool" "$runner" "$tmp/checksum-queue" "$tmp/checksum-$change" daily-k3 2 >"$tmp/out" || status=$?
+  [[ $status == 1 && $(statuses "$tmp/out") == 'checksum invalid-image-checksum' &&
+     $(<"$FAKE_PHONE_DIR/mode") == daily ]] || fail "daily did not return after image $change"
+  if grep -Eq '^fastboot boot ' "$FAKE_PHONE_DIR/calls"; then
+    fail "image $change reached fastboot boot"
+  fi
+  if [[ -f $FAKE_PHONE_DIR/$change-image ]]; then
+    rm -- "$FAKE_PHONE_DIR/$change-image"
+  fi
+done
+printf 'ok - a replaced or deleted image is refused and daily returns\n'
+
+# The fake runner leaves a child alive after the bench exits, like an
+# SSH ControlPersist process. A second invocation must acquire the lock.
+: >"$FAKE_PHONE_DIR/linger"
+printf 'good image\n' >"$tmp/checksum.img"
+"$tool" "$runner" "$tmp/checksum-queue" "$tmp/linger" daily-k3 2 >"$tmp/out" ||
+  fail 'initial run with lingering runner child'
+linger_pid=$(<"$FAKE_PHONE_DIR/linger-pid")
+kill -0 "$linger_pid" 2>/dev/null || fail 'fixture child did not outlive runner'
+"$tool" "$runner" "$tmp/checksum-queue" "$tmp/linger" daily-k3 2 >"$tmp/out" ||
+  fail 'lingering child kept queue lock open'
+[[ $(statuses "$tmp/out") == 'checksum pass' ]] || fail 'result was lost after lingering runner'
+printf 'ok - lingering runner child does not hold the queue lock\n'
+
+assert_boot_outcome() {
+  local scenario=$1 expected=$2 expected_mode=$3 status=0 sum
+  printf '%s\n' "$scenario" >"$tmp/$scenario.img"
+  sum=$(sha256sum <"$tmp/$scenario.img")
+  # A one-second per-item limit overrides the three-second state timeout.
+  printf '%s\t%s.img\t%s\tram-candidate\tpass\t1\n' \
+    "$scenario" "$scenario" "${sum%% *}" >"$tmp/$scenario-queue"
+  printf 'daily\n' >"$FAKE_PHONE_DIR/mode"
+  printf '11\n' >"$FAKE_PHONE_DIR/generation"
+  : >"$FAKE_PHONE_DIR/calls"
+  "$tool" "$runner" "$tmp/$scenario-queue" "$tmp/$scenario" daily-k3 3 \
+    >"$tmp/out" 2>"$tmp/error" || status=$?
+  [[ $(<"$FAKE_PHONE_DIR/mode") == "$expected_mode" ]] || fail "$scenario ended in the wrong mode"
+  if [[ $expected_mode == daily ]]; then
+    [[ $status == 0 && $(statuses "$tmp/out") == "$scenario $expected" ]] ||
+      fail "$scenario did not finish as $expected (exit $status, output $(<"$tmp/out"))"
+  else
+    [[ $status == 2 && ! -s $tmp/out && $(<"$tmp/$scenario/item-$scenario") == "$expected "* ]] ||
+      fail "$scenario did not preserve $expected pending recovery"
+    grep -Eq "^$scenario $expected ssh_seconds=" "$tmp/error" ||
+      fail "$scenario did not report its pending timing"
+  fi
+}
+
+assert_boot_outcome frozen-after-okay invalid-bootloader-frozen frozen-after-okay
+grep -Eq '^frozen-after-okay invalid-bootloader-frozen ssh_seconds=unobserved ' "$tmp/error" ||
+  fail 'frozen bootloader claimed an SSH time'
+printf 'ok - OKAY then unresponsive getvar with fastboot USB still present is invalid\n'
+
+assert_boot_outcome freeze-drop invalid-no-ram-ssh frozen-without-usb
+printf 'ok - OKAY then a frozen bootloader dropping off USB is invalid\n'
+
+assert_boot_outcome ambiguous invalid-handoff-unknown ram-no-ssh
+printf 'ok - unavailable host USB inventory leaves handoff unknown and invalid\n'
+
+assert_boot_outcome slow-ram pass daily
+grep -Eq '^slow-ram pass ssh_seconds=[1-3] ssh_timing=late upload_seconds=[2-9][0-9]*$' "$tmp/out" ||
+  fail 'late recovery SSH timing was missing'
+grep -Eq ' test -r /sys/' "$FAKE_PHONE_DIR/calls" || fail 'late candidate checks did not run'
+printf 'ok - SSH first seen during recovery records a late time and runs checks\n'
+
+assert_boot_outcome very-slow-ram pass daily
+grep -Eq '^very-slow-ram pass ssh_seconds=[0-9]+ ssh_timing=late upload_seconds=[0-9]+$' "$tmp/out" ||
+  fail 'candidate arriving in the final recovery window was not checked'
+printf 'ok - final recovery window still checks late candidate SSH\n'
+
+assert_boot_outcome fleeting-ram invalid-late-ssh ram-no-ssh
+grep -Eq '^fleeting-ram invalid-late-ssh ssh_seconds=[0-9]+ ssh_timing=late upload_seconds=[0-9]+$' "$tmp/error" ||
+  fail 'fleeting SSH observation was lost'
+printf 'ok - a late candidate that disappears before checks keeps its time and is invalid\n'
+
+before=$(wc -l <"$FAKE_PHONE_DIR/calls")
+sed 's/1$/0/' "$tmp/fleeting-ram-queue" >"$tmp/bad-limit"
+status=0
+"$tool" "$runner" "$tmp/bad-limit" "$tmp/bad-limit-state" daily-k3 2 \
+  >"$tmp/out" 2>"$tmp/error" || status=$?
+[[ $status == 2 && $(wc -l <"$FAKE_PHONE_DIR/calls") == "$before" ]] ||
+  fail 'invalid per-item SSH limit reached the runner'
+printf 'ok - invalid per-item SSH timeout is rejected before transport calls\n'
