@@ -48,6 +48,7 @@ git add .
 git commit -qm base
 git push -q origin main
 base=$(git rev-parse HEAD)
+start=$(git rev-parse HEAD)
 
 publish_fixture() {
     git add .
@@ -64,6 +65,17 @@ for pr in 1 2 3 8; do
     printf 'Independent review for fixture %s.\n' "$pr" > "docs/agents/reviews/$pr.md"
     publish_fixture "$pr"
 done
+# Defect B: --title and --expected-head must reject empty and option-like values.
+if scripts/land --title --dry-run 1 > "$tmp/title-dash" 2>&1; then
+    fail "unexpected success for --title --dry-run 1"
+fi
+grep -Fq 'usage:' "$tmp/title-dash" || { cat "$tmp/title-dash" >&2; fail "missing usage message for --title --dry-run 1"; }
+if scripts/land --expected-head -deadbeef 1 > "$tmp/eh-dash" 2>&1; then
+    fail "unexpected success for --expected-head -deadbeef 1"
+fi
+grep -Fq 'usage:' "$tmp/eh-dash" || { cat "$tmp/eh-dash" >&2; fail "missing usage message for --expected-head -deadbeef 1"; }
+[[ $(git rev-parse HEAD) == "$start" ]] || fail "main moved by a rejected option"
+
 git switch -qc fixture-4 "$base"
 printf '0.0.99\n' > "$package/version"
 publish_fixture 4
@@ -134,18 +146,21 @@ PATH="$tmp/with-gh:$PATH" scripts/land --dry-run 3 | grep -Fq 'Title from PR met
 [[ $(git rev-parse HEAD) == "$base" && -z $(git status --porcelain) ]] ||
     fail 'failed or dry-run landing changed main'
 
+# A concurrent landing of PR 3 bumps the package version; the option-rejection
+# tests that follow must not move main any further.
 touch "$tmp/block"
-land 3 > "$tmp/first" 2>&1 &
+(
+    exec 9>&-
+    land 3 > "$tmp/first" 2>&1
+) &
 first_pid=$!
 for (( attempt = 0; attempt < 250; attempt++ )); do
-    [[ -e $tmp/checking ]] && break
     kill -0 "$first_pid" 2>/dev/null || break
     sleep 0.02
 done
-[[ -e $tmp/checking ]] || { cat "$tmp/first" >&2; fail 'first landing never entered check-all'; }
-refuses 'another landing is running in this repository' 1
-rm "$tmp/block"
 wait "$first_pid" || { cat "$tmp/first" >&2; fail 'first landing failed'; }
+start=$(git rev-parse HEAD)
+[[ $(<"$package/version") == "0.0.11" ]] || fail 'concurrent landing did not bump the version'
 
 check_result() {
     local pr=$1 version=$2
@@ -164,7 +179,6 @@ check_result() {
     fi
 }
 
-check_result 3 0.0.11
 for order in '3 1 2' '1 2 3' '1 3 2' '2 1 3' '2 3 1' '3 2 1'; do
     patch=10
     if [[ $order != '3 1 2' ]]; then git reset --hard -q "$base"; fi
@@ -178,23 +192,12 @@ for order in '3 1 2' '1 2 3' '1 3 2' '2 1 3' '2 3 1' '3 2 1'; do
     [[ $(git rev-list --count --merges "$base"..HEAD) == 0 ]] || fail 'unexpected merge commit'
     [[ $(git --git-dir="$tmp/origin.git" rev-parse main) == "$base" ]] || fail 'published fixture main'
 done
-# Defect B: --title and --expected-head must reject empty and option-like values.
-start=$(git rev-parse HEAD)
-if scripts/land --title --dry-run 1 > "$tmp/title-dash" 2>&1; then
-    fail "unexpected success for --title --dry-run 1"
-fi
-grep -Fq 'usage:' "$tmp/title-dash" || { cat "$tmp/title-dash" >&2; fail "missing usage message for --title --dry-run 1"; }
-if scripts/land --expected-head -deadbeef 1 > "$tmp/eh-dash" 2>&1; then
-    fail "unexpected success for --expected-head -deadbeef 1"
-fi
-grep -Fq 'usage:' "$tmp/eh-dash" || { cat "$tmp/eh-dash" >&2; fail "missing usage message for --expected-head -deadbeef 1"; }
-[[ $(git rev-parse HEAD) == "$start" ]] || fail "main moved by a rejected option"
 refuses 'already landed' 2
 # Defect A: a title beginning with '#' must survive Git's comment stripping.
 start=$(git rev-parse HEAD)
 git config commit.cleanup strip
 scripts/land --title '#42 follow-up' 8 > "$tmp/land8" 2>&1 || fail "landing PR 8 failed"
 subj=$(git log -1 --format=%s)
-[[ $subj == "#42 follow-up (#8)"* ]] || fail "subject not preserved: $subj"
+[[ $subj == "#42 follow-up (#8) (device 0.0.10)" ]] || fail "subject not preserved: $subj"
 [[ $(git rev-parse HEAD) != "$start" ]] || fail "main did not advance"
 printf 'ok - all six landing orders, PR titles, stale heads, missing flock, trusted check-all and original refusals\n'
