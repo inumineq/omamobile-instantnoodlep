@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Exercise the reports without contacting an account, model, or SSH server.
+set -eu
+SRC=$(cd "$(dirname "$0")/.." && pwd)/scripts/agent-capacity
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
+
+export FIXTURE_SECRET=sk-test-CAPACITY_PRIVATE_VALUE
+at=@
+export FIXTURE_ACCOUNT="account-identifier${at}fixture.invalid"
+export UNEXPECTED_CALL="$tmp/unexpected"
+mkdir "$tmp/bin"
+for utility in bash jq; do
+    ln -s "$(command -v "$utility")" "$tmp/bin/$utility"
+done
+
+stub="$tmp/bin/claude"
+cat > "$stub" <<'STUB'
+#!/usr/bin/env bash
+case "${0##*/}:$*" in
+    'claude:--version') printf '2.1.337 (Claude Code)\n' ;;
+    'claude:auth status --json')
+        printf '%s\n' "$FIXTURE_SECRET" >&2
+        if [[ ${FIXTURE_LOGGED_OUT:-} == yes ]]; then
+            printf '{"loggedIn":false,"email":"%s","token":"%s"}\n' "$FIXTURE_ACCOUNT" "$FIXTURE_SECRET"
+            exit 1
+        fi
+        printf '{"loggedIn":true,"authMethod":"claude.ai","loginExpiresAt":"2027-01-02T14:42:16.747Z%s","email":"%s","token":"%s"}\n' \
+            "${FIXTURE_EXPIRY_SUFFIX:-}" "$FIXTURE_ACCOUNT" "$FIXTURE_SECRET"
+        ;;
+    'codex:--version') printf 'codex-cli 0.174.0-alpha.1\n' ;;
+    'codex:login status') printf 'Logged in using an API key - %s\n' "$FIXTURE_SECRET" >&2 ;;
+    'opencode:--version') printf 'opencode v2.4.5\n' ;;
+    'opencode:auth list --format json')
+        printf '[{"connections":[{"type":"credential","method":"key","id":"%s","label":"%s"}]}]\n' \
+            "$FIXTURE_SECRET" "$FIXTURE_ACCOUNT"
+        ;;
+    'orca:--version') printf 'orca 1.4.291 %s\n' "$FIXTURE_SECRET" ;;
+    'ssh:'*' -- tester@demo bash -s -- --probe')
+        printf 'SSH banner %s\n' "$FIXTURE_ACCOUNT"
+        printf 'vibe|3.2.1|API key|%s\n' "$FIXTURE_SECRET"
+        printf 'SSH warning %s\n' "$FIXTURE_SECRET" >&2
+        FIXTURE_LOGGED_OUT=yes bash -s -- --probe
+        ;;
+    'ssh:'*' -- offline bash -s -- --probe')
+        printf '%s\n' "$FIXTURE_SECRET" >&2
+        exit 255
+        ;;
+    *) printf '%s\n' "$*" > "$UNEXPECTED_CALL"; exit 99 ;;
+esac
+STUB
+chmod +x "$stub"
+for cli in codex opencode orca ssh; do ln -s claude "$tmp/bin/$cli"; done
+
+run() { PATH="$tmp/bin" "$SRC" "$@" 2>&1; }
+check_row() {
+    local host=$1 cli=$2 version=$3 auth=$4 expiry=$5
+    local space='[[:blank:]]+'
+    [[ $(grep -Ec "^${host}${space}${cli}${space}${version}${space}${auth}${space}${expiry}$" <<< "$out") == 1 ]] ||
+        fail "expected one $host $cli row with $version, $auth, $expiry"
+}
+check_private() {
+    local private
+    for private in "$FIXTURE_SECRET" "$FIXTURE_ACCOUNT" tester@demo; do
+        [[ $out != *"$private"* ]] || fail 'private fixture value reached output'
+    done
+    [[ ! -e $UNEXPECTED_CALL ]] || fail 'unexpected command invoked'
+}
+
+out=$(run tester@demo)
+check_private
+[[ $(wc -l <<< "$out") == 11 ]] || fail 'expected five rows per host'
+check_row local claude '2\.1\.337' 'subscription login' '2027-01-02T14:42:16\.747Z'
+check_row local codex '0\.174\.0-alpha\.1' 'API key' unknown
+check_row local vibe missing unknown unknown
+check_row local opencode '2\.4\.5' 'API key' unknown
+check_row local orca unknown unknown unknown
+check_row demo claude '2\.1\.337' 'logged out' unknown
+check_row demo vibe missing unknown unknown
+
+out=$(FIXTURE_EXPIRY_SUFFIX="$FIXTURE_SECRET" run)
+check_private
+check_row local claude '2\.1\.337' 'subscription login' unknown
+
+if out=$(run offline tester@demo); then fail 'SSH failure must report a nonzero exit'; fi
+check_private
+for cli in claude codex vibe opencode orca; do
+    check_row offline "$cli" unknown unknown unknown
+done
+check_row demo claude '2\.1\.337' 'logged out' unknown
+
+if out=$(run -oProxyCommand); then fail 'SSH option accepted as host'; fi
+check_private
+printf 'ok - agent capacity reports versions, auth, expiry, and SSH failures without leaking fixtures\n'
