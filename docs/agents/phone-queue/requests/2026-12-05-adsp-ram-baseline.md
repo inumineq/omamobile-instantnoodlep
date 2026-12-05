@@ -3,7 +3,7 @@
 
 class: ram-boot
 source: [V] device/instantnoodlep/AUDIO-M5-PLAN.md:510
-preflight: [I] Stage the G1 package at /var/tmp/phone-queue/boot-daily2-adsp.img. Match its manifest SHA-256 and expected release. Use the existing fastboot connection to the single attached phone and check slot flags before boot.
+preflight: [I] Stage the G1 package at /var/tmp/phone-queue/boot-daily2-adsp.img. Match its manifest SHA-256 and expected release. Use the existing bootloader connection to the single attached phone and check slot flags before boot.
 
 ## Step slot-preflight
 
@@ -25,7 +25,7 @@ fastboot getvar slot-unbootable:b
 
 ### Rollback
 
-> [I] Leave the phone in fastboot for the coordinator to recover under the bench runbook.
+> [I] Leave the phone in the bootloader for the coordinator to recover under the bench runbook.
 
 ## Step boot-adsp
 
@@ -46,4 +46,4 @@ ssh root@172.16.42.1 'uname -r'
 
 ### Rollback
 
-> [I] Follow the bench runbook to return to the installed daily. If unresponsive, the owner handles the Power and Volume Up recovery from G1. Cold-reboot to fastboot before another RAM attempt after a refusal.
+> [I] Follow the bench runbook to return to the installed daily. If unresponsive, the owner handles the Power and Volume Up recovery from G1. Cold-reboot to the bootloader before another RAM attempt after a refusal.

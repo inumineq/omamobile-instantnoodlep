@@ -3,7 +3,7 @@
 
 class: write
 source: [V] device/instantnoodlep/DUAL-USE-PLAN.md:195, device/instantnoodlep/BRINGUP-M1b-PLAN.md:221
-owner-action: [I] The owner handles fastboot menu and cable actions, including starting the flashed daily to reach SSH for B5 and subsequent Dell checks.
+owner-action: [I] The owner handles bootloader menu and cable actions, including starting the flashed daily to reach SSH for B5 and subsequent Dell checks.
 preflight: [I] Wait for DUAL-USE Gate 3 RAM qualification. Stage those exact tested bytes at /var/tmp/phone-queue/qualified-dell.img and the current daily recovery image at /var/tmp/phone-queue/known-good-daily.img. Verify both hashes and slot B using F1 in the daily runbook.
 
 ## Step flash-boot-b

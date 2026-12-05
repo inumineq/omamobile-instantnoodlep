@@ -8,9 +8,10 @@ cd -- "$(dirname -- "$0")/.."
 queue=docs/agents/phone-queue
 lint=scripts/phone-queue-lint
 privacy=scripts/phone-queue-privacy
-work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
-mkdir "$work/requests" "$work/results"
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+work="$scratch/queue"
+mkdir -p "$work/requests" "$work/results"
 cp -- "$queue"/requests/*.md "$work/requests/"
 "$lint"
 
@@ -86,6 +87,30 @@ for field in title preflight owner-action; do
   esac
   reject "write in $field" 'write token requires' "$lint" "$work"
 done
+prose_writers=(
+  'fastboot (flash boot_b)' 'fastboot,flash boot_b' 'fastboot/flash boot_b'
+  'fastboot-flash boot_b' 'fastboot.flash'
+  $'fast\302\255boot flash boot_b' $'d\302\255d if=/a of=/dev/sde'
+  $'fastboot\342\200\213flash boot_b' $'fastboot\302\240flash boot_b'
+  $'fast\302\255boot\342\200\213flash boot_b'
+  $'fas\342\200\215tboot' $'fast\342\201\240boot' $'f\357\273\277astboot' 'ＦＡＳＴＢＯＯＴ'
+  'fastboot wipe-super x' 'fastboot delete-logical-partition system_b'
+  'blockdev --setrw /dev/sde' 'mkfs' 'mkfs.ext4 /dev/sda17' 'blkdiscard /dev/sda17'
+  'sgdisk' 'sfdisk' 'parted' 'gdisk' 'wipefs' 'flash_erase' 'slot-b-mark' 'edl' 'qdl'
+  'fastboot getvar current-slot; reboot'
+)
+for cmd in "${prose_writers[@]}"; do
+  # Pass the fixture as data, including any shell metacharacters.
+  fixture=$cmd awk '{ print } /^### Expect$/ { print "> [I] " ENVIRON["fixture"] }' "$original" >"$request"
+  hit=$(sed -n '/^### Expect$/=' "$request")
+  reject "$cmd in prose" "$request:$((hit + 1)): write token requires" "$lint" "$work"
+done
+mutate_command 'fastboot getvar current-slot'
+sed 's/^class: read$/class: ram-boot/' "$request" >"$work/allowlisted"
+mv -- "$work/allowlisted" "$request"
+"$lint" "$work"
+sed 's/^### Expect$/### Expect\nfastboot getvar current-slot/' "$original" >"$request"
+reject 'exact normalized read outside a fence' 'expected a section' "$lint" "$work"
 sed 's/^```sh$/~~~sh/; s/^```$/~~~/' "$original" >"$request"
 reject 'tilde fence' 'expected a section' "$lint" "$work"
 sed '/^```/d; s/^adb/    adb/' "$original" >"$request"
@@ -96,7 +121,7 @@ reject 'indented fence' 'expected a section' "$lint" "$work"
 for words in 'GO GIVEN' 'owner approved' "owner's go" $'owner\342\200\231s go' 'go givet' 'godkendt' 'ejerens go'; do
   sed "s/^# .*/# $words/" "$original" >"$request"
   output=$("$lint" "$work" 2>&1)
-  [[ $output == *'warning: approval wording belongs in results'* ]]
+  [[ $output == *'warning: approval wording belongs in the local ledger'* ]]
 done
 sed '/^class:/a flash-gate: yes: ' "$original" >"$request"
 reject 'empty legacy flash gate' 'unexpected request field' "$lint" "$work"
@@ -173,34 +198,116 @@ sed 's|^capture:.*|capture: captures/../public|' "$work/result" >"$result"
 reject 'capture path traversal' 'private path under captures/' "$lint" "$work"
 cp -- "$work/result" "$result"
 
-write_result="$work/results/2026-12-05-dell-daily-promotion.run-1.md"
-sed 's/^outcome:.*/outcome: pass/; s/^kernel-observed:.*/kernel-observed: yes/' "$work/result" >"$write_result"
-printf '%s\n' 'step-go: flash-boot-b 2026-12-05T12:00:00Z "Run the flash now."' >>"$write_result"
-reject 'passing write without per-step B5 record' 'requires an owner record' "$lint" "$work"
-printf '%s\n' 'step-go: b5 2026-12-05T12:05:00Z "Run the mark now."' >>"$write_result"
-"$lint" "$work"
-run=${write_result##*/}
-run=${run%.md}
-gate_error='owner go in the selected pending results ledger'
-reject 'finished ledger cannot grant a new go' "$gate_error" "$lint" --check-go "$work" "$run" b5
-rm -- "$write_result"
-sed 's/^# .*/# The owner approved this/' "$write_original" >"$write"
-reject 'entry approval cannot authorize a write' "$gate_error" "$lint" --check-go "$work" "$run" flash-boot-b
-sed '/^source:/a step-go: flash-boot-b 2026-12-05T12:00:00Z "Run it now."' "$write_original" >"$write"
-reject 'entry cannot carry a structured go' 'unexpected request field' "$lint" "$work"
+run=2026-12-05-dell-daily-promotion.run-1
+other_run=${run%.run-*}.run-2
+gate_error="current owner go in the selected local ledger"
+ledger_dir="$scratch/local-ledger"
+mkdir "$ledger_dir"
+ledger="$ledger_dir/$run.md"
+check_go() {
+  env -u CI PHONE_QUEUE_LEDGER_DIR="$ledger_dir" "$lint" --check-go "$work" "$@"
+}
+for ci_value in true ""; do
+  reject "CI ledger override" "override is forbidden in CI" \
+    env CI="$ci_value" PHONE_QUEUE_LEDGER_DIR= "$lint" "$work"
+done
+reject "ledger directory within a worktree" "ledger directory must be outside" \
+  env -u CI PHONE_QUEUE_LEDGER_DIR="$PWD" "$lint" --check-go "$work" "$run" flash-boot-b
+ln -s -- "$PWD" "$work/worktree-link"
+reject "ledger directory symlink into a worktree" "ledger directory must be outside" \
+  env -u CI PHONE_QUEUE_LEDGER_DIR="$work/worktree-link" "$lint" --check-go "$work" "$run" flash-boot-b
+reject "ledger directory inside the supplied queue" "ledger directory must be outside" \
+  env -u CI PHONE_QUEUE_LEDGER_DIR="$work/results" "$lint" --check-go "$work" "$run" flash-boot-b
+
+sed "s/^# .*/# The owner approved this/" "$write_original" >"$write"
+reject "entry approval cannot authorize a write" "$gate_error" check_go "$run" flash-boot-b
+now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+go_field=step-go:
+sed "/^source:/a $go_field flash-boot-b $now \"Run it now.\"" "$write_original" >"$write"
+reject "entry cannot carry a structured go" "unexpected request field" "$lint" "$work"
 cp -- "$write_original" "$write"
 sum=$(sha256sum <"$write")
-printf '%s\n' '<!-- SPDX-License-Identifier: MIT -->' '# Pending Dell run' 'outcome: pending' \
-  "request-sha256: ${sum%% *}" 'step-go: flash-boot-b 2026-12-05T12:00:00Z "Run the flash now."' >"$write_result"
-"$lint" --check-go "$work" "$run" flash-boot-b
-reject 'flash go cannot authorize B5' "$gate_error" "$lint" --check-go "$work" "$run" b5
-reject 'go for a different run' "$gate_error" "$lint" --check-go "$work" "${run%.run-*}.run-2" flash-boot-b
-printf '%s\n' 'step-go: b5 2026-12-05T12:05:00Z "Run the mark now."' >>"$write_result"
-"$lint" --check-go "$work" "$run" b5
-printf '\n' >>"$write"
-reject 'go for edited request' "$gate_error" "$lint" --check-go "$work" "$run" flash-boot-b
+write_ledger() {
+  printf "%s\n" "<!-- SPDX-License-Identifier: MIT -->" "# Local Dell run" "outcome: pending" >"$ledger"
+  printf "%s %s %s %s %s \"Run this step now.\"\n" \
+    "$go_field" "${2:-flash-boot-b}" "$run" "${sum%% *}" "$1" >>"$ledger"
+}
+
+write_ledger "$now"
+sed "/^$go_field/d" "$ledger" >"$work/results/$run.md"
+reject "queue results cannot contain pending ledger data" "ledger data is forbidden in queue results" \
+  check_go "$run" flash-boot-b
+sed 's/^outcome: pending$/outcome: pass/' "$ledger" >"$work/results/$run.md"
+reject "queue results cannot contain a go" "ledger data is forbidden in queue results" \
+  check_go "$run" flash-boot-b
+rm -- "$work/results/$run.md"
+
+mv -- "$ledger" "$work/standalone-go"
+ln -s -- "$work/standalone-go" "$ledger"
+reject "symlinked ledger file" "expected a standalone regular local ledger file" check_go "$run" flash-boot-b
+rm -- "$ledger"
+ln -- "$work/standalone-go" "$ledger"
+reject "hard-linked ledger file" "expected a standalone regular local ledger file" check_go "$run" flash-boot-b
+rm -- "$ledger"
+mv -- "$work/standalone-go" "$ledger"
+check_go "$run" flash-boot-b
+reject "flash go cannot authorize B5" "$gate_error" check_go "$run" b5
+reject "go for a different run" "$gate_error" check_go "$other_run" flash-boot-b
+cp -- "$ledger" "$ledger_dir/$other_run.md"
+reject "copied go in another run ledger" "$gate_error" check_go "$other_run" flash-boot-b
+for timestamp in 2020-01-01T00:00:00Z 2099-01-01T00:00:00Z "$(date -u -d "13 hours ago" +%Y-%m-%dT%H:%M:%SZ)"; do
+  write_ledger "$timestamp"
+  reject "go issued at $timestamp" "$gate_error" check_go "$run" flash-boot-b
+done
+write_ledger "$now" b5
+check_go "$run" b5
+sed -i "s/^outcome: pending$/outcome: pass/" "$ledger"
+reject "finished ledger cannot grant a new go" "$gate_error" check_go "$run" b5
+write_ledger "$now"
+printf "\n" >>"$write"
+reject "go for edited request" "$gate_error" check_go "$run" flash-boot-b
 cp -- "$write_original" "$write"
-rm -- "$write_result"
+
+# A committed go must fail even when the working tree and index hide it.
+fixture_repo="$work/repo"
+mkdir -p "$fixture_repo/scripts"
+cp -- "$lint" "$privacy" "$fixture_repo/scripts/"
+git init -q "$fixture_repo"
+fixture_git() {
+  git -C "$fixture_repo" "$@"
+}
+fixture_commit() {
+  fixture_git -c user.name=Fixture -c user.email=fixture@users.noreply.github.com commit -qm "$1"
+}
+fixture_lint="$fixture_repo/scripts/phone-queue-lint"
+fixture_git add scripts
+printf '%s\n' 'Temporary fixture notes' >"$fixture_repo/notes.md"
+fixture_git add notes.md
+fixture_commit baseline
+"$fixture_lint" "$work"
+printf "evidence: [I] Embedded %s flash-boot-b %s \"Run it now.\"\n" "$go_field" "$now" >"$fixture_repo/notes.md"
+reject "go added to a tracked file" "ledger data is forbidden in Git" "$fixture_lint" "$work"
+fixture_git add notes.md
+printf '%s\n' 'Temporary fixture notes' >"$fixture_repo/notes.md"
+reject "staged embedded go" "ledger data is forbidden in Git" "$fixture_lint" "$work"
+fixture_commit go
+fixture_git restore --worktree notes.md
+fixture_git rm -q notes.md
+reject "go committed in a PR outside the queue" "HEAD:notes.md" "$fixture_lint" "$work"
+fixture_commit cleanup
+mkdir "$fixture_repo/phone-ledger"
+: >"$fixture_repo/phone-ledger/empty.md"
+fixture_git add phone-ledger
+reject "staged ledger path without a go" "ledger paths are forbidden in Git" "$fixture_lint" "$work"
+fixture_commit ledger-path
+fixture_git rm -qr phone-ledger
+reject "committed ledger path without a go" "ledger paths are forbidden in Git" "$fixture_lint" "$work"
+fixture_commit cleanup
+cp -- "$ledger" "$fixture_repo/renamed.md"
+sed -i "/^$go_field/d" "$fixture_repo/renamed.md"
+fixture_git add renamed.md
+fixture_commit pending
+reject "committed pending ledger under another name" "HEAD:renamed.md" "$fixture_lint" "$work"
 
 # Probe the actual subprocess environment even on hosts with only C locales.
 mkdir "$work/bin"
