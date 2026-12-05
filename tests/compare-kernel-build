@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+for side in reference candidate; do
+    (
+        mkdir -- "$work/$side"
+        cd -- "$work/$side"
+        mkdir -p arch/arm64/{boot,kernel/vdso,kernel/vdso32} modules
+        printf 'int fixture(void) { return 1; }\n' > fixture.c
+        clang -g -c fixture.c -o fixture.o
+        for elf in vmlinux arch/arm64/kernel/{vdso,vdso32}/vdso.so; do
+            ld.lld -r --build-id=sha1 -o "$elf" fixture.o
+            # Give each embedded note a unique ID while keeping the code equal.
+            printf '%s\n' "$elf" > marker
+            llvm-objcopy --add-section .fixture=marker "$elf"
+            ld.lld -r --build-id=sha1 -o "$elf.next" "$elf"
+            mv "$elf.next" "$elf"
+        done
+        ld.lld -r --build-id=sha1 -o modules/fixture.ko fixture.o
+        python3 -c '
+from pathlib import Path
+import subprocess
+import sys
+with Path("arch/arm64/boot/Image").open("wb") as image:
+    image.write(b"same code")
+    for elf in sys.argv[1:]:
+        notes = subprocess.check_output(["llvm-readelf", "-n", elf], text=True)
+        for line in notes.splitlines():
+            if "Build ID: " in line:
+                image.write(bytes.fromhex(line.split("Build ID: ")[1]))
+                break
+' vmlinux arch/arm64/kernel/{vdso,vdso32}/vdso.so
+    )
+done
+cmp -s "$work/reference/modules/fixture.ko" "$work/candidate/modules/fixture.ko" && exit 1
+compare=$root/scripts/compare-kernel-build
+args=("$work/reference" "$work/candidate" "$work/reference/modules" "$work/candidate/modules")
+"$compare" "${args[@]}" > "$work/match"
+grep -Fx 'Image after masking GNU build IDs: equal' "$work/match"
+grep -E '^Raw Image: [1-9][0-9]* differing bytes' "$work/match"
+
+mv "$work/candidate/modules/"{fixture,renamed}.ko
+if "$compare" "${args[@]}" > "$work/moved" 2>&1; then
+    echo 'not ok - renamed module accepted' >&2
+    exit 1
+fi
+grep -Fx 'Stripped module sets differ' "$work/moved"
+mv "$work/candidate/modules/"{renamed,fixture}.ko
+printf 'different byte' >> "$work/candidate/arch/arm64/boot/Image"
+if "$compare" "${args[@]}" > "$work/changed" 2>&1; then
+    echo 'not ok - changed Image accepted' >&2
+    exit 1
+fi
+grep -Fx 'Image after masking GNU build IDs: different' "$work/changed"
+echo 'ok - kernel comparison masks build IDs and detects image and module-set changes'

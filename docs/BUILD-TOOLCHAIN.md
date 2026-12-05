@@ -13,6 +13,12 @@ Its `.config` is byte-identical to omabook's copy in `artifacts/kernel.config`
 
 ## Toolchain
 
+[V] The builder reads the Clang and LLD version pins from
+`device/instantnoodlep/kernel-daily.toolchain`. A mismatch fails before
+creating output. An explicit `--allow-toolchain-mismatch` run reports the
+mismatch on stderr and records `toolchain_match=false` in the manifest
+(`tests/build-kernel`). Omaserver is the only host verified to have both pins.
+
 | Host | Clang | Evidence |
 | --- | --- | --- |
 | omaserver | 23.1.3, LLD 23.1.3 | [V] `clang --version` and `ld.lld --version`. The original build reports the same versions in `include/generated/compile.h`. |
@@ -29,7 +35,7 @@ remain unverified.
 ## Build and audit
 
 [V] `scripts/build-kernel` uses Bash, Git, Kbuild with `ARCH=arm64 LLVM=1`,
-Python 3, GNU tar and zstd. The kernel configuration determines further
+Python 3, LLVM binutils, GNU tar and zstd. The kernel configuration determines further
 Kbuild requirements. The omaserver build used Make 4.4.1, pahole 1.32,
 Rust 1.99.1 and zstd 1.5.7 (host version commands). Invoke these commands
 from the port repository. The source checkout is read through `git archive`.
@@ -52,8 +58,11 @@ JOBS=12 scripts/build-kernel "$kernel_repo" "$commit" "$work/config/.config" "$w
 test resolves Kconfig again with the selected toolchain and compares the
 entire result except the generated kernel banner and tool version values.
 Feature probes and `CONFIG_LOCALVERSION` remain in the comparison.
-Pass the original daily `.config` or its `artifacts/kernel.config` copy as
-the test's second argument.
+With no arguments the test checks the fragment syntax and release suffix
+before skipping parity. Pass the original daily `.config` or its
+`artifacts/kernel.config` copy as the test's second argument. Run parity
+with the same Kconfig tool probes as the original host, including Rust.
+The builder warns whenever `olddefconfig` changes the input config.
 
 ```bash
 tests/instantnoodlep-kernel-config "$work/source" /path/to/original/kernel.config
@@ -68,11 +77,42 @@ to the UTC epoch. It reads the little-endian arm64 header size at offset
 ([device ceiling](../device/instantnoodlep/KERNEL-SIZE.md#4-size-budget-and-offline-verification-before-any-ram-boot)).
 The artifact directory contains `Image`, `Image.gz`, the raw board DTB,
 the resolved config, modules in `lib/modules/<release>/` and
-`manifest.txt`. The manifest records the exact Clang version line,
-commit, release, size, build stamps and SHA-256 values.
+`manifest.txt`. The manifest records the exact Clang and LLD version lines,
+the pin result, commit and source tree hash, release, size, build stamps
+and SHA-256 values. The stripped module-set SHA-256 covers sorted
+release-relative `.ko` paths and module contents after stripping DWARF
+and GNU build IDs.
 The module archive omits checkout links and has fixed ordering, ownership
 and timestamps. Module debug objects can still capture build paths.
 Run depmod on the destination rootfs after installing modules.
+
+## Repeating the comparison
+
+[V] The original reference is the omaserver
+`~/android/build/k3-daily2-qce-gmu-typec` build and its `artifacts/` subdirectory.
+For the manifest build, use `~/build/sw-kbuild/daily/artifacts`.
+The historical control relink replaced `~/build/sw-kbuild/daily/build` output.
+The following commands create a separate control directory and read the
+module trees. Pass the directory immediately containing `kernel/` to
+the comparison for each module set. Extract the corresponding tarballs to
+scratch directories if module staging trees are unavailable.
+
+```bash
+ref="$HOME/android/build/k3-daily2-qce-gmu-typec"
+work="$HOME/build/sw-kbuild"
+commit=32be298676d2d4bd190c6e84f573b801f77d9015
+rel=$(cat "$ref/include/config/kernel.release")
+JOBS=12 scripts/relink-kernel-control "$ref/source" "$commit" "$ref" "$work/control"
+scripts/compare-kernel-build "$ref" "$work/control/build" \
+    "$ref/modinst/lib/modules/$rel" "$work/daily/staging/lib/modules/$rel"
+```
+
+[V] The control script copies the reference config into fresh Kbuild
+output. It reproduces the original temporary and final build stamps and
+embedded cpio timestamps before comparing all three inputs. The comparison
+reports the raw byte difference and masks each GNU build ID at its location
+in the Image. It fails on remaining Image differences or a changed
+stripped module set (`tests/compare-kernel-build`).
 
 ## Comparison with the daily artifacts
 

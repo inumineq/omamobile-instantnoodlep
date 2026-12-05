@@ -35,16 +35,21 @@ modules:
 modules_install:
 > mkdir -p "$(INSTALL_MOD_PATH)/lib/modules/$(release)"
 > ln -s "$(O)" "$(INSTALL_MOD_PATH)/lib/modules/$(release)/build"
-> echo module > "$(INSTALL_MOD_PATH)/lib/modules/$(release)/fixture.ko"
+> cp "$(CURDIR)/fixture.ko" "$(INSTALL_MOD_PATH)/lib/modules/$(release)/fixture.ko"
 MAKE
 
+printf '%s\n' 'int fixture(void) { return 1; }' | clang -x c -g -c -o "$repo/fixture.ko" -
+cat > "$work/bin/ld.lld" <<'LLD'
+#!/usr/bin/env sh
+printf '%s\n' "LLD ${TEST_LLD_VERSION:-23.1.3} (fixture identity)"
+LLD
 cat > "$work/bin/clang" <<'CLANG'
 #!/usr/bin/env sh
-printf '%s\n' 'clang version 23.1.3 (fixture identity)' 'Target: fixture'
+printf '%s\n' "clang version ${TEST_CLANG_VERSION:-23.1.3} (fixture identity)" 'Target: fixture'
 CLANG
-chmod +x "$work/bin/clang"
+chmod +x "$work/bin/clang" "$work/bin/ld.lld"
 export PATH="$work/bin:$PATH"
-git -C "$repo" add Makefile
+git -C "$repo" add Makefile fixture.ko
 tree=$(git -C "$repo" write-tree)
 commit=$(git -C "$repo" -c user.name=Fixture -c user.email=fixture \
     commit-tree "$tree" -m fixture)
@@ -56,6 +61,10 @@ TEST_IMAGE_SIZE=0x2b60000 "$build" "$repo" "$commit" "$work/input.config" "$work
     cd -- "$work/pass/artifacts"
     grep -Fx "commit=$commit" manifest.txt
     grep -Fx 'clang=clang version 23.1.3 (fixture identity)' manifest.txt
+    grep -Fx "tree=$tree" manifest.txt
+    grep -Fx 'lld=LLD 23.1.3 (fixture identity)' manifest.txt
+    grep -Fx 'toolchain_match=true' manifest.txt
+    grep -Ex 'stripped_modules_sha256=[0-9a-f]{64}' manifest.txt
     grep -Fx 'image_size=0x2b60000' manifest.txt
     sed -n '/^[0-9a-f]\{64\}  /p' manifest.txt | sha256sum --strict -c -
     printf '%s\n' 'lib/modules/7.3.0-test/' 'lib/modules/7.3.0-test/fixture.ko' > "$work/expected"
@@ -69,3 +78,22 @@ fi
 grep -F 'arm64 image_size 0x2b70000 outside allowed range' "$work/fail.log"
 test ! -e "$work/fail/artifacts/manifest.txt"
 echo "ok - kernel artifact hashes, module layout and image size ceiling"
+
+for tool in clang lld; do
+    if [[ $tool == clang ]]; then
+        override=TEST_CLANG_VERSION=23.1.5
+    else
+        override=TEST_LLD_VERSION=23.1.30
+    fi
+    if env "$override" "$build" "$repo" "$commit" "$work/input.config" "$work/mismatch" > "$work/mismatch.log" 2>&1; then
+        echo "not ok - mismatched $tool accepted" >&2
+        exit 1
+    fi
+    grep -F 'Expected clang 23.1.3 and LLD 23.1.3. Found' "$work/mismatch.log"
+    test ! -e "$work/mismatch"
+done
+TEST_LLD_VERSION=23.1.30 TEST_IMAGE_SIZE=0x2b60000 "$build" --allow-toolchain-mismatch \
+    "$repo" "$commit" "$work/input.config" "$work/override" > "$work/override.log" 2>&1
+grep -Fx 'toolchain_match=false' "$work/override/artifacts/manifest.txt"
+grep -Fx 'lld=LLD 23.1.30 (fixture identity)' "$work/override/artifacts/manifest.txt"
+echo "ok - pin enforcement and explicit override"

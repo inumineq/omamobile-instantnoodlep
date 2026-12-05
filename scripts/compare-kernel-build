@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+export LC_ALL=C
+
+# Hash sorted release-relative names and stripped contents. Include names so
+# a relocated module or a changed set of module paths changes the digest.
+module_hash() (
+    cd -- "$1"
+    find . -type f -name '*.ko' -print0 | sort -z |
+        while IFS= read -r -d '' module; do
+            hash=$(llvm-strip --strip-debug -R .note.gnu.build-id -o - -- "$module" | sha256sum) || exit 1
+            printf '%s %s\0' "${hash%% *}" "$module"
+        done | sha256sum | cut -d ' ' -f1
+)
+
+if [[ $# == 2 && $1 == --module-hash ]]; then
+    module_hash "$2"
+    exit
+fi
+if [[ $# != 4 ]]; then
+    echo "Usage: $0 REFERENCE_KBUILD CANDIDATE_KBUILD REFERENCE_MODULES CANDIDATE_MODULES" >&2
+    echo "       $0 --module-hash MODULE_RELEASE_DIR" >&2
+    exit 2
+fi
+
+reference=$(module_hash "$3")
+candidate=$(module_hash "$4")
+printf 'Stripped modules SHA-256: %s reference, %s candidate\n' "$reference" "$candidate"
+
+status=0
+python3 - "$1" "$2" <<'PY' || status=$?
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+def normalize(build):
+    build = Path(build)
+    image = (build / "arch/arm64/boot/Image").read_bytes()
+    masked = bytearray(image)
+    ids = []
+    for name in ("vmlinux", "arch/arm64/kernel/vdso/vdso.so",
+                 "arch/arm64/kernel/vdso32/vdso.so"):
+        elf = build / name
+        if name.endswith("vdso32/vdso.so") and not elf.exists():
+            continue
+        notes = subprocess.check_output(["llvm-readelf", "-n", elf], text=True)
+        match = re.search(r"Build ID: ([0-9a-f]+)", notes)
+        if not match:
+            sys.exit(f"Missing GNU build ID: {elf}")
+        ident = bytes.fromhex(match[1])
+        if image.count(ident) != 1:
+            sys.exit(f"Expected one occurrence of the GNU build ID from {elf} in Image")
+        offset = image.index(ident)
+        masked[offset:offset + len(ident)] = bytes(len(ident))
+        ids.append((name, offset, ident))
+    return image, masked, ids
+
+
+reference, candidate = map(normalize, sys.argv[1:])
+left, reference_masked, reference_ids = reference
+right, candidate_masked, candidate_ids = candidate
+for label, ids in (("reference", reference_ids), ("candidate", candidate_ids)):
+    for name, offset, ident in ids:
+        print(f"{label} {name} GNU build ID at {offset:#x}: {ident.hex()}")
+differing = sum(a != b for a, b in zip(left, right)) + abs(len(left) - len(right))
+print(f"Raw Image: {differing} differing bytes (including length difference)")
+same = reference_masked == candidate_masked
+print(f"Image after masking GNU build IDs: {'equal' if same else 'different'}")
+sys.exit(0 if same else 1)
+PY
+if [[ $reference != "$candidate" ]]; then
+    echo 'Stripped module sets differ' >&2
+    exit 1
+fi
+exit "$status"

@@ -2,12 +2,32 @@
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+fragment=$root/device/instantnoodlep/kernel-daily.config
+awk '
+    /^CONFIG_[a-zA-Z0-9_]+=/ { split($0, parts, "="); name = parts[1] }
+    /^# CONFIG_[a-zA-Z0-9_]+ is not set$/ { name = $2 }
+    /^[[:space:]]*$/ || /^# / && !/^# CONFIG_/ { next }
+    {
+        if (!name || seen[name]++) {
+            print "Invalid or duplicate config entry: " $0 > "/dev/stderr"
+            failed = 1
+        }
+        name = ""
+    }
+    END { exit failed }
+' "$fragment"
+grep -Fxq 'CONFIG_LOCALVERSION="-instantnoodlep-k3-daily2-qce-gmu-typec"' "$fragment"
+echo "ok - daily config fragment syntax and release suffix"
+
+if [[ $# == 0 ]]; then
+    echo "SKIP - config parity needs an exported daily kernel tree and the original daily config"
+    exit 0
+fi
 if [[ $# != 2 ]]; then
     echo "Usage: $0 EXPORTED_DAILY_KERNEL_SOURCE ORIGINAL_DAILY_CONFIG" >&2
     exit 2
 fi
-
-root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 source=$(realpath -- "$1")
 reference=$(realpath -- "$2")
 work=$(mktemp -d)
@@ -21,7 +41,7 @@ mv -- "$work/.config" "$work/base.config"
 (
     cd -- "$work"
     "$source/scripts/kconfig/merge_config.sh" -m -Q -O "$work" \
-        base.config "$root/device/instantnoodlep/kernel-daily.config"
+        base.config "$fragment"
 )
 "${make_config[@]}" olddefconfig
 
