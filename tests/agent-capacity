@@ -15,6 +15,22 @@ mkdir "$tmp/bin"
 for utility in bash jq; do
     ln -s "$(command -v "$utility")" "$tmp/bin/$utility"
 done
+cat > "$tmp/bin/timeout" <<'STUB'
+#!/usr/bin/env bash
+[[ $1 == -k && $2 == 2 && $3 == 10 ]] || exit 99
+shift 3
+exec "$@"
+STUB
+chmod +x "$tmp/bin/timeout"
+export FIXTURE_LOGIN_BIN="$tmp/login-bin"
+export FIXTURE_LOGIN_SHELL="$tmp/login-shell"
+mkdir "$FIXTURE_LOGIN_BIN"
+cat > "$FIXTURE_LOGIN_SHELL" <<'STUB'
+#!/usr/bin/env bash
+[[ $# == 3 && $1 == -l && $2 == -c ]] || exit 99
+PATH="$FIXTURE_LOGIN_BIN:$PATH" exec bash -c "$3"
+STUB
+chmod +x "$FIXTURE_LOGIN_SHELL"
 
 stub="$tmp/bin/claude"
 cat > "$stub" <<'STUB'
@@ -38,14 +54,22 @@ case "${0##*/}:$*" in
             "$FIXTURE_SECRET" "$FIXTURE_ACCOUNT"
         ;;
     'orca:--version') printf 'orca 1.4.291 %s\n' "$FIXTURE_SECRET" ;;
-    'ssh:'*' -- tester@demo bash -s -- --probe')
+    'vibe:--version') printf '3.2.1\n' ;;
+    'ssh:'*' -- tester@demo '*)
         printf 'SSH banner %s\n' "$FIXTURE_ACCOUNT"
         printf 'vibe|3.2.1|API key|%s\n' "$FIXTURE_SECRET"
         printf 'SSH warning %s\n' "$FIXTURE_SECRET" >&2
-        FIXTURE_LOGGED_OUT=yes bash -s -- --probe
+        FIXTURE_LOGGED_OUT=yes SHELL="$FIXTURE_LOGIN_SHELL" bash -c "${!#}"
         ;;
-    'ssh:'*' -- offline bash -s -- --probe')
-        printf '%s\n' "$FIXTURE_SECRET" >&2
+    'ssh:'*' -- broken-login '*)
+        SHELL="$FIXTURE_LOGIN_BIN/nonexistent-shell" bash -c "${!#}"
+        ;;
+    'ssh:'*' -- offline '*)
+        printf 'Could not resolve hostname: %s\n' "$FIXTURE_SECRET" >&2
+        exit 255
+        ;;
+    'ssh:'*' -- refused '*)
+        printf 'Connection refused: %s\n' "$FIXTURE_SECRET" >&2
         exit 255
         ;;
     *) printf '%s\n' "$*" > "$UNEXPECTED_CALL"; exit 99 ;;
@@ -53,8 +77,9 @@ esac
 STUB
 chmod +x "$stub"
 for cli in codex opencode orca ssh; do ln -s claude "$tmp/bin/$cli"; done
+ln -s "$stub" "$FIXTURE_LOGIN_BIN/vibe"
 
-run() { PATH="$tmp/bin" "$SRC" "$@" 2>&1; }
+run() { PATH="$tmp/bin" "$SRC" "$@" 2>"$tmp/stderr"; }
 check_row() {
     local host=$1 cli=$2 version=$3 auth=$4 expiry=$5
     local space='[[:blank:]]+'
@@ -64,7 +89,8 @@ check_row() {
 check_private() {
     local private
     for private in "$FIXTURE_SECRET" "$FIXTURE_ACCOUNT" tester@demo; do
-        [[ $out != *"$private"* ]] || fail 'private fixture value reached output'
+        [[ $out != *"$private"* && $(<"$tmp/stderr") != *"$private"* ]] ||
+            fail 'private fixture value reached output'
     done
     [[ ! -e $UNEXPECTED_CALL ]] || fail 'unexpected command invoked'
 }
@@ -78,19 +104,46 @@ check_row local vibe missing unknown unknown
 check_row local opencode '2\.4\.5' 'API key' unknown
 check_row local orca unknown unknown unknown
 check_row demo claude '2\.1\.337' 'logged out' unknown
-check_row demo vibe missing unknown unknown
+check_row demo vibe '3\.2\.1' unknown unknown
 
 out=$(FIXTURE_EXPIRY_SUFFIX="$FIXTURE_SECRET" run)
 check_private
 check_row local claude '2\.1\.337' 'subscription login' unknown
 
-if out=$(run offline tester@demo); then fail 'SSH failure must report a nonzero exit'; fi
+status=0
+out=$(run offline refused tester@demo) || status=$?
+[[ $status == 1 ]] || fail 'SSH failure must exit 1'
 check_private
-for cli in claude codex vibe opencode orca; do
-    check_row offline "$cli" unknown unknown unknown
-done
+check_row offline - unreachable - -
+check_row refused - unreachable - -
+[[ $(wc -l <<< "$out") == 13 ]] || fail 'expected one row per unreachable host'
 check_row demo claude '2\.1\.337' 'logged out' unknown
 
-if out=$(run -oProxyCommand); then fail 'SSH option accepted as host'; fi
+status=0
+out=$(run broken-login) || status=$?
+[[ $status == 1 ]] || fail 'remote login failure must exit 1'
 check_private
+for cli in claude codex vibe opencode orca; do
+    check_row broken-login "$cli" unknown unknown unknown
+done
+
+status=0
+out=$(run -oProxyCommand) || status=$?
+[[ $status == 2 ]] || fail 'invalid host must exit 2'
+check_private
+
+mv "$tmp/bin/timeout" "$tmp/bin/gtimeout"
+out=$(run tester@demo)
+check_private
+check_row demo vibe '3\.2\.1' unknown unknown
+
+rm "$tmp/bin/gtimeout"
+out=$(run tester@demo)
+check_private
+check_row demo vibe unknown unknown unknown
+check_row demo claude unknown unknown unknown
+check_row local vibe missing unknown unknown
+
+out=$(run --help)
+[[ $out == *'opencode auth list contacts the network'* ]] || fail 'help must mention OpenCode network access'
 printf 'ok - agent capacity reports versions, auth, expiry, and SSH failures without leaking fixtures\n'
