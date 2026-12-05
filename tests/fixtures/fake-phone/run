@@ -59,6 +59,7 @@ case "$1" in
               sleep 60
             fi ;;
           frozen-after-okay.img) printf '%s\n' frozen-after-okay >"$state/mode" ;;
+          freeze-drop.img) usb_disconnect; printf '%s\n' frozen-without-usb >"$state/mode" ;;
           no-ssh.img) usb_disconnect; printf '%s\n' ram-no-ssh >"$state/mode" ;;
           ambiguous.img)
             usb_disconnect
@@ -70,8 +71,9 @@ case "$1" in
             # One second of SSH wait and one second of getvar timeout
             # pass before the candidate can first answer in recovery.
             # The very slow case first answers in the final window.
+            if [[ ${3##*/} == slow-ram.img ]]; then sleep 2; fi
             delay=2
-            if [[ ${3##*/} == very-slow-ram.img ]]; then delay=8; fi
+            if [[ ${3##*/} == very-slow-ram.img ]]; then delay=7; fi
             printf '%s\n' "$((EPOCHSECONDS + delay))" >"$state/ssh-ready" ;;
           *) usb_disconnect; printf '%s\n' ram >"$state/mode" ;;
         esac ;;
@@ -79,6 +81,16 @@ case "$1" in
       *) exit 2 ;;
     esac ;;
   ssh)
+    if [[ $mode == ram-no-ssh && -f $state/resume-ssh ]]; then
+      if [[ $(<"$state/resume-ssh") == daily-first && ${!#} == 'uname -r' ]]; then
+        : >"$state/resume-ssh"
+        cat -- "$root/answers/daily-release"
+        exit 0
+      fi
+      rm -- "$state/resume-ssh"
+      printf '%s\n' ram >"$state/mode"
+      mode=ram
+    fi
     if [[ $mode == slow-ram || $mode == fleeting-ram || $mode == very-slow-ram ]]; then
       (( EPOCHSECONDS >= $(<"$state/ssh-ready") )) || exit 255
       if [[ $mode == fleeting-ram ]]; then

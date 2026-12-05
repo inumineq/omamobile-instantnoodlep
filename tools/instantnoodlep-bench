@@ -71,6 +71,7 @@ probe_id() {
 slot_is() {
   local output
   output=$(run fastboot getvar "$1" 2>&1) || return 1
+  fastboot_answered=yes
   awk -v key="$1: " -v expected="$1: $2" '
     {
       sub(/\r$/, "")
@@ -91,7 +92,8 @@ wait_for() {
   return 1
 }
 daily_boot() {
-  [[ $(probe_release) == "$daily" ]] || return 1
+  daily_observed=$(probe_release) || { daily_observed=; return 1; }
+  [[ $daily_observed == "$daily" ]] || return 1
   boot_id=$(probe_id) || return 1
   [[ $boot_id != "${baseline:-}" ]]
 }
@@ -179,7 +181,7 @@ fastboot_usb() (
 
 return_route() {
   local probe_limit=$deadline
-  observed=$(probe_release)
+  observed=$(probe_release) || observed=
   [[ $observed == "$daily" || $observed == "$release" ]] && return 0
   [[ -z $observed ]] || unexpected_ssh=yes
   # Leave repeated opportunities to see late SSH while fastboot has no
@@ -197,81 +199,112 @@ return_route() {
 resolve_missing_ssh() {
   local usb_after
   usb_after=$(fastboot_usb)
-  if [[ $handoff == responded || $observed == :bootloader ]]; then
+  if [[ $fastboot_answered == yes ]]; then
     collect invalid-no-kernel-handover
   elif [[ $handoff == present || $usb_after == present ]]; then
     collect invalid-bootloader-frozen
   elif [[ $usb_before == present && $handoff == absent && $usb_after == absent &&
           -z $unexpected_ssh && ( -z $observed || $observed == "$daily" ) ]]; then
-    collect fail-no-ram-ssh
+    collect invalid-no-ram-ssh
   else
     collect invalid-handoff-unknown
   fi
 }
 
 recovery_stopped() {
-  local status
   printf 'Daily system unconfirmed after %s. Restore it using the runbook, then resume.\n' "$id" >&2
-  read -r status _ <"$record"
-  print_result "$status" >&2
+  print_result "$item_status" >&2
   exit 2
 }
 
-recover_daily() {
-  local observed=
-  phase
-  if ! wait_for return_route && [[ -n $handoff ]]; then
-    # Keep looking for the candidate through the final recovery window.
-    # A getvar attempt can consume its last second, so probe SSH once more.
-    phase
-    if ! wait_for return_route; then
-      phase
-      observed=$(probe_release) || :
-    fi
-  fi
-  if [[ -n $handoff ]]; then
-    if [[ $observed == "$release" ]]; then
+check_late_candidate() {
+  case "$item_status" in
+    pass|fail) ;; # The checks already completed before recovery.
+    *)
       measure_ssh late
       phase
-      if ram_boot; then run_checks; else collect invalid-late-ssh; fi
-    else
-      resolve_missing_ssh
-      case "$observed" in
-        "$daily"|:bootloader) ;;
-        *) recovery_stopped ;;
-      esac
-    fi
+      if ram_boot; then run_checks late; else collect invalid-late-ssh; fi ;;
+  esac
+}
+
+daily_or_candidate() {
+  daily_boot || [[ $observed != "$release" && $daily_observed == "$release" ]]
+}
+
+recover_daily() {
+  local observed='' daily_observed=''
+  # Alternate SSH and short getvar probes throughout diagnosis and recovery.
+  # Preserve the diagnostic window for items that missed their SSH deadline.
+  if [[ -n $handoff ]]; then phase "$((3 * limit))"; else phase "$((2 * limit))"; fi
+  if ! wait_for return_route; then
+    # A getvar attempt can consume the last second of the search.
     phase
+    observed=$(probe_release) || observed=
   fi
+  if [[ $observed == "$release" ]]; then
+    check_late_candidate
+  elif [[ -n $handoff ]]; then
+    resolve_missing_ssh
+  fi
+  phase
   case "$observed" in
     "$daily") daily_boot && return 0
+              if [[ $daily_observed == "$release" ]]; then
+                observed=$release
+                check_late_candidate
+                phase
+              fi
               ssh_phone 'systemctl reboot' >/dev/null 2>&1 || : ;;
     "$release") ssh_phone 'systemctl reboot' >/dev/null 2>&1 || : ;;
     :bootloader) if safe_slot; then run fastboot reboot >/dev/null 2>&1 || :; fi ;;
+    *) recovery_stopped ;;
   esac
   phase
-  wait_for daily_boot || recovery_stopped
+  wait_for daily_or_candidate || recovery_stopped
+  if [[ $daily_observed == "$release" ]]; then
+    check_late_candidate
+    phase
+    ssh_phone 'systemctl reboot' >/dev/null 2>&1 || :
+    phase
+    wait_for daily_boot || recovery_stopped
+  fi
 }
 
-owner_note='ask owner whether kernel text appeared on screen'
+host_boot_id=
+if [[ -r /proc/sys/kernel/random/boot_id ]]; then
+  read -r host_boot_id </proc/sys/kernel/random/boot_id || :
+fi
+read_host_uptime() {
+  local uptime
+  [[ -r /proc/uptime ]] && read -r uptime _ </proc/uptime || return 1
+  host_seconds=${uptime%%.*}
+  [[ $host_seconds =~ ^[0-9]+$ ]]
+}
+
+no_ssh_note='fastboot left USB without candidate SSH; ask owner whether kernel text appeared on screen'
 collect() {
   local note=
-  if [[ $1 == fail-no-ram-ssh || $1 == done-fail-no-ram-ssh ]]; then note=$owner_note; fi
-  save "$record" "$1 $baseline $ssh_seconds $ssh_timing${note:+ $note}"
+  item_status=$1
+  if [[ $1 == invalid-no-ram-ssh || $1 == done-invalid-no-ram-ssh ]]; then note=$no_ssh_note; fi
+  save "$record" "$1 $baseline $ssh_seconds $ssh_timing v2 $upload_seconds $boot_return $boot_host${note:+ $note}"
 }
 measure_ssh() {
-  ssh_seconds=$((SECONDS - boot_start))
-  ssh_timing=$1
+  if [[ $ssh_timing == unobserved ]]; then ssh_timing=$1; fi
+  if [[ $ssh_seconds == unobserved && $boot_return =~ ^[0-9]+$ &&
+        -n $host_boot_id && $boot_host == "$host_boot_id" ]] &&
+     read_host_uptime && (( host_seconds >= boot_return )); then
+    ssh_seconds=$((host_seconds - boot_return))
+  fi
   collect active
 }
 print_result() {
-  printf '%s %s ssh_seconds=%s ssh_timing=%s' "$id" "$1" "$ssh_seconds" "$ssh_timing"
-  if [[ $1 == fail-no-ram-ssh ]]; then printf ' (%s)' "$owner_note"; fi
+  printf '%s %s ssh_seconds=%s ssh_timing=%s upload_seconds=%s' "$id" "$1" "$ssh_seconds" "$ssh_timing" "$upload_seconds"
+  if [[ $1 == invalid-no-ram-ssh ]]; then printf ' (%s)' "$no_ssh_note"; fi
   printf '\n'
 }
 
 run_checks() {
-  local check status
+  local check status timing=${1:-$ssh_timing}
   while IFS= read -r check; do
     if ssh_phone "$check" >/dev/null 2>&1; then
       continue
@@ -280,7 +313,7 @@ run_checks() {
     fi
     case "$status" in
       124|137|255)
-        if [[ $ssh_timing == late ]]; then collect invalid-late-ssh
+        if [[ $timing == late ]]; then collect invalid-late-ssh
         else collect invalid-test-transport; fi ;;
       *) collect fail ;;
     esac
@@ -328,11 +361,18 @@ start_item() {
           continue
         fi
         phase
-        boot_start=$SECONDS
-        if run fastboot boot "${images[$id]}" >/dev/null 2>&1; then
+        boot_started=$SECONDS
+        boot_result=0
+        run fastboot boot "${images[$id]}" >/dev/null 2>&1 || boot_result=$?
+        upload_seconds=$((SECONDS - boot_started))
+        if (( boot_result == 0 )); then
+          if [[ -n $host_boot_id ]] && read_host_uptime; then
+            boot_return=$host_seconds boot_host=$host_boot_id
+          fi
+          collect active
           step=wait-ram-ssh
         else
-          case $? in
+          case $boot_result in
             124|137) collect invalid-no-kernel-handover ;;
             *) collect invalid-ram-boot ;;
           esac
@@ -341,18 +381,13 @@ start_item() {
       wait-ram-ssh)
         phase "${ssh_limits[$id]}"
         if wait_for ram_boot; then
-          measure_ssh on-time
+          if (( SECONDS < deadline )); then measure_ssh on-time; else measure_ssh late; fi
           step=test-and-collect
         else
-          step=diagnose-handoff
-        fi ;;
-      diagnose-handoff)
-        if run fastboot getvar current-slot >/dev/null 2>&1; then
-          handoff=responded
-        else
           handoff=$(fastboot_usb)
-        fi
-        step=return-daily ;;
+          fastboot_answered=''
+          step=return-daily
+        fi ;;
       test-and-collect)
         run_checks
         step=return-daily ;;
@@ -363,27 +398,33 @@ start_item() {
 result=0
 for id in "${ids[@]}"; do
   release=${releases[$id]} record=$state/item-$id
-  baseline='' handoff='' usb_before='' unexpected_ssh=''
+  baseline='' handoff='' usb_before='' unexpected_ssh='' fastboot_answered=''
   ssh_seconds=unobserved ssh_timing=unobserved
+  upload_seconds=unobserved boot_return=- boot_host=-
   if [[ -f $record ]]; then
-    read -r status baseline ssh_seconds ssh_timing _ <"$record"
-    ssh_seconds=${ssh_seconds:-unobserved}
+    read -r item_status baseline ssh_seconds ssh_timing version upload_seconds boot_return boot_host _ <"$record"
     ssh_timing=${ssh_timing:-unobserved}
-    case "$status" in
-      done-*) print_result "${status#done-}"
-              [[ $status == done-pass ]] || result=1
-              continue ;;
+    if [[ $version != v2 ]]; then
+      ssh_seconds=unobserved upload_seconds=unobserved boot_return=- boot_host=-
+    fi
+    case "$item_status" in
+      done-fail-no-ram-ssh) collect done-invalid-no-ram-ssh ;;
+      fail-no-ram-ssh) collect invalid-no-ram-ssh ;;
       active) collect invalid-interrupted ;;
-      pass|fail|fail-no-ram-ssh|invalid-*) ;;
+      done-*|pass|fail|invalid-*) ;;
       *) die "Unrecognized journal entry for $id" ;;
     esac
+    if [[ $item_status == done-* ]]; then
+      print_result "${item_status#done-}"
+      [[ $item_status == done-pass ]] || result=1
+      continue
+    fi
   else
     start_item
   fi
   recover_daily
-  read -r status _ <"$record"
-  collect "done-$status"
-  print_result "$status"
-  [[ $status == pass ]] || result=1
+  collect "done-$item_status"
+  print_result "${item_status#done-}"
+  [[ $item_status == done-pass ]] || result=1
 done
 exit "$result"

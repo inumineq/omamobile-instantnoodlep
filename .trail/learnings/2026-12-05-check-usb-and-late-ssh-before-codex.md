@@ -16,3 +16,5 @@ touches:
 ## Tried and ruled out
 
 [V] A timed-out getvar also occurs with fastboot USB still present, and a candidate can first answer SSH during daily recovery. The bench tests exercise both cases. See docs/runbooks/BENCH-RUNBOOK.md for how the bench classifies them.
+
+[V] On this phone a documented ABL image-size freeze also lost USB (see the kernel image-size learning). USB disappearance without candidate SSH is therefore inconclusive. The fake phone covers that result and a candidate first seen on resume.
