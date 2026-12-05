@@ -35,7 +35,7 @@ jobs:
             --security-opt apparmor=unconfined \
             --volume "$GITHUB_WORKSPACE:/checkout:ro" archlinux:latest bash -ec '
               pacman-key --init
-              pacman -Syu --noconfirm --needed git gcc clang lld llvm zstd python shellcheck dtc cpio openssh patch gnupg diffutils ripgrep
+              pacman -Syu --noconfirm --needed git gcc clang lld llvm zstd make jq python shellcheck dtc cpio openssh patch gnupg diffutils ripgrep
               useradd --create-home checker
               cp -a /checkout /tmp/repo
               chown -R checker:checker /tmp/repo
