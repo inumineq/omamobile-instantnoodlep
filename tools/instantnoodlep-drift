@@ -22,46 +22,162 @@ payload_hash() {
   printf '%s' "${hash%% *}"
 }
 
-# This function also runs on the SSH host. Inputs are the baseline manifest
-# and a root path. Only metadata and paths leave the inspected filesystem.
+# Each entry covers the named path and all its descendants. Include sensitive
+# areas in the inventory as counts, even when outside the payload directories.
+redacted_paths() {
+  printf '%s\n' \
+    etc/NetworkManager/system-connections run/NetworkManager/system-connections \
+    etc/wpa_supplicant etc/iwd var/lib/iwd etc/wireguard \
+    etc/bluetooth var/lib/bluetooth etc/ssh etc/dropbear \
+    etc/machine-id var/lib/dbus/machine-id home root var/home
+}
+
+# Flatten mtree defaults and keep only attributes used to compare files.
+read_mtree() {
+  local header
+  header=$(od -An -tx1 -N2 -- "$1") || return
+  if [[ $header == ' 1f 8b' ]]; then
+    gzip -cd -- "$1"
+  else
+    cat -- "$1"
+  fi | awk '
+    $1 == "/set" || $1 == "/unset" {
+      for (i = 2; i <= NF; i++) {
+        split($i, attr, "=")
+        if ($1 == "/set") defaults[attr[1]] = attr[2]
+        else if ($i == "all") { for (key in defaults) delete defaults[key] }
+        else delete defaults[$i]
+      }
+    }
+    /^\.\// {
+      for (key in entry) delete entry[key]
+      for (key in defaults) entry[key] = defaults[key]
+      for (i = 2; i <= NF; i++) {
+        split($i, attr, "=")
+        entry[attr[1]] = substr($i, length(attr[1]) + 2)
+      }
+      digest = entry["sha256digest"] ? entry["sha256digest"] : entry["sha256"]
+      printf "%s\t%s %s %s %s %s %s\n", substr($1, 3),
+        entry["type"] ? entry["type"] : "-", entry["mode"] ? entry["mode"] : "-",
+        entry["uid"] != "" ? entry["uid"] : "-", entry["gid"] != "" ? entry["gid"] : "-",
+        digest ? digest : "-", entry["link"] ? entry["link"] : "-"
+    }
+  '
+}
+
+# Also runs on the SSH host. Inputs are the baseline manifest and target root.
 inspect() {
   local root path kind expected mode actual installed='' commit='unavailable' db
-  local -A owned=()
+  local -A owned=() device_owned=() mtree=() payload_dirs=() private_counts=()
+  local -a private_paths=()
   cd -P -- "$1" || fail 'cannot enter target root'
   root=$PWD
-  shopt -s nullglob
+  shopt -s nullglob dotglob
   export LC_ALL=C
+  mapfile -t private_paths < <(redacted_paths)
 
-  # Resolve parent directories within the selected root. A leaf symlink is
-  # compared as a link and is never opened as a file.
-  check_parent() {
-    local resolved
-    resolved=$(realpath -m -- "${1%/*}") || fail 'cannot resolve target directory'
-    [[ $root == / || $resolved == "$root" || $resolved == "$root/"* ]] ||
-      fail 'target directory resolves outside the selected root'
+  record() {
+    local category=$1 subject=$2 detail=${3:-} private key
+    for private in "${private_paths[@]}"; do
+      if [[ $subject == "$private" || $subject == "$private/"* ]]; then
+        key="$category $private"
+        private_counts[$key]=$(( ${private_counts[$key]:-0} + 1 ))
+        return
+      fi
+    done
+    printf 'DRIFT %s /%q%s\n' "$category" "$subject" "$detail"
+  }
+
+  # Return 1 for a missing directory and 2 for an unreadable directory.
+  # Check each component so lack of search permission cannot look like absence.
+  directory_status() {
+    local part current='' resolved
+    local -a components
+    IFS=/ read -r -a components < <(printf '%s\n' "$1")
+    for part in "${components[@]}"; do
+      current=${current:+$current/}$part
+      [[ -d $current ]] || return 1
+      resolved=$(realpath -e -- "$current") || return 2
+      [[ $root == / || $resolved == "$root" || $resolved == "$root/"* ]] ||
+        fail 'target directory resolves outside the selected root'
+      [[ -r $current && -x $current ]] || return 2
+    done
   }
 
   db=var/lib/pacman/local
-  check_parent "$db/."
-  [[ -d $db && -r $db && -x $db ]] || fail 'cannot read the local pacman database'
-  local entry name version file_list actual_mode
+  directory_status "$db" || fail 'cannot read the local pacman database'
+  local entry name version file_list actual_mode mtree_text attributes installed_files=''
+  local installed_entry=''
   for entry in "$db"/*; do
     [[ -d $entry ]] || continue
-    check_parent "$entry/files"
+    directory_status "$entry" || fail 'cannot read a pacman database entry'
     [[ -f $entry/files && ! -L $entry/files && -r $entry/files ]] || fail 'invalid pacman file list'
     file_list=$(awk '/^%FILES%$/ {files=1; next} /^$/ {files=0} files' "$entry/files")
     while IFS= read -r path && [[ -n $path ]]; do
       [[ $path == */ ]] || owned["$path"]=1
     done < <(printf '%s\n' "$file_list")
     if [[ $entry == "$db/$package-"* ]]; then
-      [[ -f $entry/desc && ! -L $entry/desc ]] || fail 'invalid pacman package metadata'
+      [[ -f $entry/desc && ! -L $entry/desc && -r $entry/desc ]] || fail 'invalid pacman package metadata'
       name=$(awk '/^%NAME%$/ {getline; print; exit}' "$entry/desc")
       [[ $name == "$package" ]] || continue
       version=$(awk '/^%VERSION%$/ {getline; print; exit}' "$entry/desc")
       [[ $version =~ ^[[:alnum:].+_:-]+$ && -z $installed ]] || fail 'invalid or duplicate device package version'
       installed=$version
+      installed_entry=$entry
+      installed_files=$file_list
     fi
   done
+  while IFS= read -r path && [[ -n $path ]]; do
+    device_owned["$path"]=1
+  done < <(printf '%s\n' "$installed_files")
+  if [[ -n $installed_entry && -f $installed_entry/mtree && ! -L $installed_entry/mtree &&
+        -r $installed_entry/mtree ]] &&
+     mtree_text=$(read_mtree "$installed_entry/mtree" 2>/dev/null); then
+    while IFS=$'\t' read -r path attributes && [[ -n $path ]]; do
+      IFS= read -r -d '' path < <(printf '%b\0' "$path") || continue
+      [[ -n $path ]] || continue
+      mtree["$path"]=$attributes
+    done < <(printf '%s\n' "$mtree_text")
+  fi
+
+  attribution() {
+    local path=$1 present=$2 old_kind old_mode old_uid old_gid old_hash old_link hash metadata
+    if [[ $present == missing ]]; then
+      if [[ ${device_owned[$path]+yes} ]]; then
+        printf 'local-change'
+      elif [[ -n $installed && $installed != "$package_version" ]]; then
+        printf 'installed-package'
+      else
+        printf 'unknown'
+      fi
+      return
+    fi
+    if [[ ! ${mtree[$path]+yes} ]]; then printf 'unknown'; return; fi
+    read -r old_kind old_mode old_uid old_gid old_hash old_link < <(printf '%s\n' "${mtree[$path]}")
+    if [[ $old_kind == link && -L $path && $old_link != - ]]; then
+      if cmp -s <(printf '%b\0' "$old_link") <(readlink -z -- "$path"); then
+        printf 'installed-package'
+      else
+        printf 'local-change'
+      fi
+    elif [[ $old_kind == file && -f $path && ! -L $path && $old_hash =~ ^[[:xdigit:]]{64}$ ]]; then
+      hash=$(sha256sum < "$path") || return
+      metadata=$(stat -c '%a %u %g' -- "$path") || return
+      # Makepkg can write modes with leading zeros.
+      if [[ $old_mode =~ ^[0-7]{1,6}$ ]]; then printf -v old_mode '%o' "$((8#$old_mode))"; fi
+      if [[ ${hash%% *} != "$old_hash" ||
+            ( $old_mode != - && $old_uid =~ ^[0-9]+$ && $old_gid =~ ^[0-9]+$ &&
+              $metadata != "$old_mode $old_uid $old_gid" ) ]]; then
+        printf 'local-change'
+      else
+        printf 'installed-package'
+      fi
+    elif [[ ( $old_kind == link && ! -L $path ) || ( $old_kind == file && ( ! -f $path || -L $path ) ) ]]; then
+      printf 'local-change'
+    else
+      printf 'unknown'
+    fi
+  }
 
   printf 'Baseline %s %s\n' "$revision" "$package_version"
   printf 'Installed package %s\n' "${installed:-absent}"
@@ -69,9 +185,10 @@ inspect() {
     printf 'DRIFT package-version expected %s found %s\n' "$package_version" "${installed:-absent}"
   fi
 
+  local status category reason directory candidate dependency uid gid
+  local -A unreadable=()
   path=$commit_path
-  check_parent "$path"
-  if [[ -f $path && ! -L $path ]]; then
+  if directory_status "${path%/*}" && [[ -f $path && ! -L $path && -r $path ]]; then
     commit=$(cat -- "$path")
     [[ $commit =~ ^([[:xdigit:]]{40}|[[:xdigit:]]{64})$ ]] || commit='invalid'
     if [[ -z $baseline_stamp && $commit != "$revision" ]]; then
@@ -84,57 +201,114 @@ inspect() {
         IFS= read -r -d '' kind &&
         IFS= read -r -d '' expected &&
         IFS= read -r -d '' mode; do
-    check_parent "$path"
-    if [[ ! -e $path && ! -L $path ]]; then
-      printf 'DRIFT missing /%q\n' "$path"
+    directory=${path%/*}
+    case $directory in etc|etc/*|usr/lib|usr/lib/*) payload_dirs["$directory"]=1 ;; esac
+    status=0
+    directory_status "$directory" || status=$?
+    if [[ $status == 2 ]]; then
+      unreadable["$directory"]=1
+      continue
+    fi
+    category=changed
+    if [[ $status == 1 || ( ! -e $path && ! -L $path ) ]]; then
+      category=missing
     elif [[ $kind == link && -L $path ]]; then
       IFS= read -r -d '' actual < <(readlink -z -- "$path") || fail 'cannot read target link'
-      [[ $actual == "$expected" ]] || printf 'DRIFT changed /%q\n' "$path"
+      [[ $actual != "$expected" ]] || continue
     elif [[ $kind == file && -f $path && ! -L $path ]]; then
-      # Report an internally consistent old version once. Check a missing
-      # or independently modified version file like any other payload file.
-      if [[ $path == "$version_path" && -n $installed && $installed != "$package_version" ]] &&
-         cmp -s -- "$path" <(printf '%s\n' "${installed%-*}" | sed -E 's/^[0-9]+://'); then
-        expected=$(payload_hash "$path" "$path")
-      fi
+      if [[ ! -r $path ]]; then record unreadable "$path"; continue; fi
       actual=$(payload_hash "$path" "$path")
       actual_mode=$(stat -c '%a' -- "$path")
-      if [[ $actual != "$expected" || $actual_mode != "$mode" ]]; then
-        printf 'DRIFT changed /%q\n' "$path"
+      if [[ $actual_mode == "$mode" ]]; then
+        if [[ $actual == "$expected" ]]; then
+          # With installed metadata, also detect copies that changed ownership.
+          read -r _ _ uid gid _ < <(printf '%s\n' "${mtree[$path]:-}") || true
+          if [[ ! $uid =~ ^[0-9]+$ || ! $gid =~ ^[0-9]+$ ||
+                $(stat -c '%u %g' -- "$path") == "$uid $gid" ]]; then
+            continue
+          fi
+        fi
+        # An internally consistent older version is already reported above.
+        if [[ $path == "$version_path" && -n $installed && $installed != "$package_version" ]] &&
+           cmp -s -- "$path" <(printf '%s\n' "${installed%-*}" | sed -E 's/^[0-9]+://'); then
+          continue
+        fi
       fi
-    else
-      printf 'DRIFT changed /%q\n' "$path"
     fi
+    reason=$(attribution "$path" "$category")
+    record "$category" "$path" " (attribution: $reason)"
   done < <(printf '%s\0' "${manifest[@]}")
 
-  local -a scan=()
-  for path in etc usr/lib; do
-    check_parent "$path/."
-    [[ ! -L $path ]] || fail 'inventory directory is a symbolic link'
-    if [[ -d $path ]]; then scan+=("$path"); fi
-  done
-  if (( ${#scan[@]} )); then
-    find "${scan[@]}" \( -type f -o -type l \) -print0 | sort -z |
-      while IFS= read -r -d '' path; do
-        [[ ${owned[$path]+yes} ]] || printf 'DRIFT unowned /%q\n' "$path"
+  # Visit only the immediate children of payload directories. Sensitive roots
+  # are handled separately so a payload directory cannot count them twice.
+  printf '%s\n' \
+    'Unowned scope: immediate children of baseline payload directories in /etc and /usr/lib, plus sensitive paths as counts.' \
+    'Unowned scope excludes all other paths, including generated caches outside those directories.'
+  if (( ${#payload_dirs[@]} )); then
+    while IFS= read -r directory; do
+      status=0
+      directory_status "$directory" || status=$?
+      if [[ $status == 2 ]]; then unreadable["$directory"]=1; fi
+      [[ $status == 0 ]] || continue
+      for candidate in "$directory"/*; do
+        [[ -f $candidate || -L $candidate ]] || continue
+        for path in "${private_paths[@]}"; do
+          [[ $candidate == "$path" || $candidate == "$path/"* ]] && continue 2
+        done
+        [[ ${owned[$candidate]+yes} ]] || record unowned "$candidate"
       done
+    done < <(printf '%s\n' "${!payload_dirs[@]}" | sort)
   fi
 
-  scan=()
-  for path in {etc,usr/lib,usr/local/lib,run}/systemd/{system,user}; do
-    check_parent "$path/."
-    [[ ! -L $path ]] || fail 'unit directory is a symbolic link'
-    if [[ -d $path ]]; then scan+=("$path"); fi
+  scan_private() {
+    local path=$1 child
+    if [[ -L $path || -f $path ]]; then
+      [[ ${owned[$path]+yes} ]] || record unowned "$path"
+    elif [[ -d $path ]]; then
+      if [[ ! -r $path || ! -x $path ]]; then
+        record unreadable "$path"
+      else
+        for child in "$path"/*; do scan_private "$child"; done
+      fi
+    fi
+  }
+  for path in "${private_paths[@]}"; do
+    status=0
+    if [[ $path == */* ]]; then directory_status "${path%/*}" || status=$?; fi
+    case $status in
+      0) scan_private "$path" ;;
+      2) record unreadable "$path" ;;
+    esac
   done
-  if (( ${#scan[@]} )); then
-    find "${scan[@]}" -mindepth 2 -type l -print0 | sort -z |
-      while IFS= read -r -d '' path; do
-        case ${path%/*} in
-          *.wants|*.requires|*.upholds)
-            [[ $(readlink -- "$path") == /dev/null ]] || printf 'Enabled link /%q\n' "$path"
-            ;;
-        esac
+
+  for directory in {etc,usr/lib,usr/local/lib,run}/systemd/{system,user}; do
+    status=0
+    directory_status "$directory" || status=$?
+    if [[ $status == 2 ]]; then unreadable["$directory"]=1; fi
+    [[ $status == 0 ]] || continue
+    for dependency in "$directory"/*.{wants,requires,upholds}; do
+      [[ -d $dependency && ! -L $dependency ]] || continue
+      if [[ ! -r $dependency || ! -x $dependency ]]; then
+        unreadable["$dependency"]=1
+        continue
+      fi
+      for path in "$dependency"/*; do
+        [[ -L $path ]] || continue
+        [[ $(readlink -- "$path") == /dev/null ]] || printf 'Enabled link /%q\n' "$path"
       done
+    done
+  done
+
+  if (( ${#unreadable[@]} )); then
+    while IFS= read -r -d '' directory; do record unreadable "$directory"; done \
+      < <(printf '%s\0' "${!unreadable[@]}" | sort -z)
+  fi
+  if (( ${#private_counts[@]} )); then
+    local key
+    while IFS= read -r key; do
+      printf 'DRIFT %s /%s (count: %s, names withheld)\n' \
+        "${key%% *}" "${key#* }" "${private_counts[$key]}"
+    done < <(printf '%s\n' "${!private_counts[@]}" | sort)
   fi
 }
 
@@ -189,7 +363,7 @@ if [[ -f $stage/$commit_path ]]; then baseline_stamp=present; fi
 find "$stage" \( -type f -o -type l \) -printf '%P\0' | sort -z > "$scratch/paths"
 {
   printf 'set -euo pipefail\n'
-  declare -f fail payload_hash inspect
+  declare -f fail payload_hash redacted_paths read_mtree inspect
   printf 'package=%q\npackage_version=%q\nrevision=%q\nversion_path=%q\ncommit_path=%q\nbaseline_stamp=%q\n' \
     "$package" "$package_version" "$revision" "$version_path" "$commit_path" "$baseline_stamp"
   printf 'manifest=(\n'
@@ -209,7 +383,7 @@ find "$stage" \( -type f -o -type l \) -printf '%P\0' | sort -z > "$scratch/path
 if [[ $target_mode == --root ]]; then
   bash "$scratch/inspect" "$target" || fail 'local inspection failed'
 else
-  ssh -- "$target" 'bash -s -- /' < "$scratch/inspect" || fail 'remote inspection failed'
+  ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -- "$target" 'bash -s -- /' < "$scratch/inspect" || fail 'remote inspection failed'
 fi > "$scratch/report"
 cat -- "$scratch/report"
 if grep -q '^DRIFT ' "$scratch/report"; then exit 1; fi

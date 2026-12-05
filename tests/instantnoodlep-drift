@@ -48,6 +48,15 @@ printf '0.0.1\n' > "$drift/$version_path"
 printf '%%NAME%%\n%s\n\n%%VERSION%%\n0.0.1-1\n\n' "$package" > "$drift/$db/desc"
 mv -- "$drift/$db" "$drift/var/lib/pacman/local/$package-0.0.1-1"
 
+# Record the device-ui bytes from before the local edit, as pacman would.
+ui=usr/share/omamobile/device-ui.conf
+ui_hash=$(sha256sum < "$clean/$ui")
+{
+  printf '#mtree\n'
+  printf '/set type=file uid=%s gid=%s mode=644\n' "$(id -u)" "$(id -g)"
+  printf './%s sha256digest=%s\n' "$ui" "${ui_hash%% *}"
+} | gzip -c > "$drift/var/lib/pacman/local/$package-0.0.1-1/mtree"
+
 run_drift() {
   local report=$1 root=$2 status=0
   "$tool" --ref "$revision" --root "$root" > "$report" || status=$?
@@ -60,17 +69,64 @@ sed -e '/^#/d' -e "s/@VERSION@/$version/" "$fixture/payload-drift.expected" > "$
 diff -u -- "$scratch/expected" "$scratch/actual"
 printf 'ok - exactly one missing file, one changed file and one older package version\n'
 
+older=$scratch/older
+cp -a -- "$drift" "$older"
+old_hash=$(sha256sum < "$older/$ui")
+printf './%s type=file mode=644 uid=%s gid=%s sha256digest=%s\n' \
+  "$ui" "$(id -u)" "$(id -g)" "${old_hash%% *}" > "$older/var/lib/pacman/local/$package-0.0.1-1/mtree"
+run_drift "$scratch/older-report" "$older"
+grep -Fxq "DRIFT changed /$ui (attribution: installed-package)" "$scratch/older-report"
+rm -- "$older/var/lib/pacman/local/$package-0.0.1-1/mtree"
+run_drift "$scratch/older-report" "$older"
+grep -Fxq "DRIFT changed /$ui (attribution: unknown)" "$scratch/older-report"
+printf 'ok - distinguish installed package bytes from local changes and unknown origin\n'
+
 extras=$scratch/extras
 cp -a -- "$clean" "$extras"
 mkdir -p "$extras/etc/systemd/system/default.target.wants"
 ln -s /usr/lib/systemd/system/omamobile-instantnoodlep-charger.service \
   "$extras/etc/systemd/system/default.target.wants/charger.service"
-touch "$extras/usr/lib/unowned.conf"
+touch "$extras/usr/lib/systemd/network/unowned.conf" "$extras/usr/lib/OUTSIDE_SCOPE"
+private_dirs=(
+  etc/NetworkManager/system-connections run/NetworkManager/system-connections
+  etc/wpa_supplicant etc/iwd var/lib/iwd etc/wireguard
+  etc/bluetooth var/lib/bluetooth etc/ssh etc/dropbear home root var/home
+)
+for path in "${private_dirs[@]}"; do
+  mkdir -p "$extras/$path"
+  touch "$extras/$path/PRIVATE_FIXTURE_NAME"
+done
+mkdir -p "$extras/var/lib/dbus"
+touch "$extras/etc/machine-id" "$extras/var/lib/dbus/machine-id"
+
 run_drift "$scratch/extras-report" "$extras"
-grep -Fxq 'DRIFT unowned /etc/systemd/system/default.target.wants/charger.service' "$scratch/extras-report"
+grep -Fxq 'DRIFT unowned /usr/lib/systemd/network/unowned.conf' "$scratch/extras-report"
 grep -Fxq 'Enabled link /etc/systemd/system/default.target.wants/charger.service' "$scratch/extras-report"
-grep -Fxq 'DRIFT unowned /usr/lib/unowned.conf' "$scratch/extras-report"
-printf 'ok - unowned files and enablement are reported\n'
+grep -Fq 'Unowned scope excludes all other paths' "$scratch/extras-report"
+if grep -Eq 'PRIVATE_FIXTURE_NAME|OUTSIDE_SCOPE' "$scratch/extras-report"; then
+  fail 'private name or out-of-scope path reached the report'
+fi
+for path in "${private_dirs[@]}" etc/machine-id var/lib/dbus/machine-id; do
+  grep -Fxq "DRIFT unowned /$path (count: 1, names withheld)" "$scratch/extras-report" ||
+    fail "missing aggregate for $path"
+done
+run_drift "$scratch/repeated-report" "$extras"
+cmp -s "$scratch/extras-report" "$scratch/repeated-report" || fail 'report changed between runs'
+printf 'ok - limited ownership scan, sensitive counts and byte-identical repeat\n'
+
+if (( EUID != 0 )); then
+  blocked=usr/share/omamobile/instantnoodlep-scaling
+  chmod 000 "$extras/$blocked"
+  status=0
+  "$tool" --ref "$revision" --root "$extras" > "$scratch/blocked-report" || status=$?
+  chmod 755 "$extras/$blocked"
+  [[ $status == 1 ]] || fail "expected unreadable-directory drift, got $status"
+  grep -Fxq "DRIFT unreadable /$blocked" "$scratch/blocked-report"
+  if grep -Fq "DRIFT missing /$blocked/" "$scratch/blocked-report"; then
+    fail 'inaccessible payload reported as missing'
+  fi
+  printf 'ok - unreadable payload directory is not reported missing\n'
+fi
 
 if [[ ! -e $clean/$commit_path ]]; then
   grep -Fxq 'Installed package commit unavailable' "$scratch/clean-report"
