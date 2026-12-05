@@ -24,14 +24,26 @@ case "$1" in
           cat -- "$state/$answer" >&2
         else
           cat -- "$root/answers/$answer" >&2
+        fi
+        if [[ $3 == slot-unbootable:b ]]; then
+          if [[ -f $state/replace-image ]]; then
+            printf 'changed\n' >"$(<"$state/replace-image")"
+          elif [[ -f $state/delete-image ]]; then
+            rm -- "$(<"$state/delete-image")"
+            rm -- "$state/delete-image"
+          fi
         fi ;;
       boot)
-        # ABL accepts the first image but never hands off to a kernel.
-        if [[ ${3##*/} != freeze.img ]]; then
-          printf '%s\n' ram >"$state/mode"
-        elif [[ -f $state/hard-freeze ]]; then
-          printf '%s\n' frozen >"$state/mode"
-        fi ;;
+        case ${3##*/} in
+          freeze.img)
+            # ABL stays in fastboot. A hard freeze also hangs this call.
+            if [[ -f $state/hard-freeze ]]; then
+              printf '%s\n' frozen >"$state/mode"
+              sleep 60
+            fi ;;
+          no-ssh.img) printf '%s\n' ram-no-ssh >"$state/mode" ;;
+          *) printf '%s\n' ram >"$state/mode" ;;
+        esac ;;
       reboot) daily ;;
       *) exit 2 ;;
     esac ;;
@@ -39,7 +51,12 @@ case "$1" in
     [[ $mode == daily || $mode == ram ]] || exit 255
     command=${!#}
     case "$command" in
-      'uname -r') cat -- "$root/answers/$mode-release" ;;
+      'uname -r')
+        if [[ -f $state/linger && ! -f $state/linger-pid ]]; then
+          sleep 60 </dev/null >/dev/null 2>&1 &
+          printf '%s\n' "$!" >"$state/linger-pid"
+        fi
+        cat -- "$root/answers/$mode-release" ;;
       'cat /proc/sys/kernel/random/boot_id')
         printf '00000000-0000-0000-0000-%012x\n' "$generation" ;;
       'systemctl reboot --reboot-argument=bootloader')

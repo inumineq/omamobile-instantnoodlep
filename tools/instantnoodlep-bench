@@ -36,7 +36,9 @@ run() {
           current-slot|slot-successful:b|slot-unbootable:b) ;;
           *) die 'Refused runner command' ;;
         esac ;;
-        boot) [[ $3 == /* && -f $3 ]] || die 'Refused runner command' ;;
+        boot)
+          [[ $3 == /* ]] || die 'Refused runner command'
+          [[ -f $3 ]] || return 1 ;;
         *) die 'Refused runner command' ;;
       esac ;;
     ssh:3)
@@ -50,9 +52,9 @@ run() {
   esac
   (( remaining > 0 )) || return 124
   if [[ $1 == ssh ]]; then
-    timeout -k 1 "$remaining" "$runner" ssh -n -o BatchMode=yes -o ConnectTimeout=3 "${@:2}"
+    timeout -k 1 "$remaining" "$runner" ssh -n -o BatchMode=yes -o ConnectTimeout=3 "${@:2}" {lock}>&-
   else
-    timeout -k 1 "$remaining" "$runner" "$@" </dev/null
+    timeout -k 1 "$remaining" "$runner" "$@" </dev/null {lock}>&-
   fi
 }
 
@@ -97,7 +99,7 @@ ram_boot() { [[ $(probe_release) == "$release" ]]; }
 # Input is deliberately data. Validate the entire queue and every check
 # before contacting the runner, including items after the current cursor.
 declare -a ids=()
-declare -A images releases checks
+declare -A images hashes releases checks
 queue_dir=$(cd -- "$(dirname -- "$queue")" && pwd -P)
 manifest=$(printf '%s\n' "$host" "$daily"; sha256sum <"$queue")
 field=$'[^\t]+'
@@ -121,7 +123,7 @@ while IFS= read -r row || [[ -n $row ]]; do
   done <<<"$content"
   manifest+=$'\n'$(printf '%s' "$content" | sha256sum)
   ids+=("$id")
-  images[$id]=$image releases[$id]=$release checks[$id]=$content
+  images[$id]=$image hashes[$id]=$hash releases[$id]=$release checks[$id]=$content
 done <"$queue"
 (( ${#ids[@]} )) || die 'Empty queue'
 fingerprint=$(printf '%s\n' "$manifest" | sha256sum)
@@ -184,6 +186,15 @@ run_checks() {
   collect pass
 }
 
+image_matches() {
+  local image=${images[$id]} sum
+  [[ -f $image && -r $image ]] || return 1
+  sum=$(timeout -k 1 "$limit" sha256sum -- "$image" {lock}>&- 2>/dev/null) || return 1
+  # GNU sha256sum prefixes a backslash if it escaped the filename.
+  sum=${sum#\\}
+  [[ ${sum%% *} == "${hashes[$id]}" ]]
+}
+
 # A journal entry is written before the first reboot. Only the return
 # path is replayable once that entry exists.
 start_item() {
@@ -207,6 +218,12 @@ start_item() {
           step=return-daily
         fi ;;
       ram-start)
+        if ! image_matches; then
+          collect invalid-image-checksum
+          step=return-daily
+          continue
+        fi
+        phase
         if run fastboot boot "${images[$id]}" >/dev/null 2>&1; then
           step=wait-ram-ssh
         else
@@ -220,9 +237,15 @@ start_item() {
         if wait_for ram_boot; then
           step=test-and-collect
         else
-          collect invalid-no-kernel-handover
-          step=return-daily
+          step=diagnose-handoff
         fi ;;
+      diagnose-handoff)
+        if run fastboot getvar current-slot >/dev/null 2>&1; then
+          collect invalid-no-kernel-handover
+        else
+          collect fail-no-ram-ssh
+        fi
+        step=return-daily ;;
       test-and-collect)
         run_checks
         step=return-daily ;;
@@ -241,7 +264,7 @@ for id in "${ids[@]}"; do
               [[ $status == done-pass ]] || result=1
               continue ;;
       active) collect invalid-interrupted ;;
-      pass|fail|invalid-*) ;;
+      pass|fail|fail-no-ram-ssh|invalid-*) ;;
       *) die "Unrecognized journal entry for $id" ;;
     esac
   else

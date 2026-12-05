@@ -6,7 +6,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 tool=${TOOL:-$root/tools/instantnoodlep-bench}
 runner=$root/tests/fixtures/fake-phone/run
 tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
+trap 'if [[ -f $tmp/phone/linger-pid ]]; then kill "$(<"$tmp/phone/linger-pid")" 2>/dev/null || :; fi; rm -rf -- "$tmp"' EXIT
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 
 export BENCH_HOST=fake-phone
@@ -38,8 +38,8 @@ status=0
 [[ $status == 1 && $(<"$tmp/resumed") == $'freeze invalid-no-kernel-handover\nfail fail\npass pass' ]] ||
   fail 'resumed dispositions'
 [[ $(<"$FAKE_PHONE_DIR/mode") == daily ]] || fail 'daily did not return'
-[[ $(rg -c '^fastboot boot ' "$FAKE_PHONE_DIR/calls") == 3 &&
-   $(rg -c ' test -[re] /sys/' "$FAKE_PHONE_DIR/calls") == 2 ]] || fail 'run was repeated or freeze ran checks'
+[[ $(grep -Ec '^fastboot boot ' "$FAKE_PHONE_DIR/calls") == 3 &&
+   $(grep -Ec ' test -[re] /sys/' "$FAKE_PHONE_DIR/calls") == 2 ]] || fail 'run was repeated or freeze ran checks'
 printf 'ok - three items, freeze invalid, failed check retained, interrupted queue resumed\n'
 
 before=$(wc -l <"$FAKE_PHONE_DIR/calls")
@@ -67,7 +67,7 @@ for bad in 'current-slot:a' 'slot-successful:b:no' 'slot-unbootable:b:yes'; do
     >"$tmp/out" 2>"$tmp/error" || status=$?
   [[ $status == 2 && $(<"$tmp/error") == 'Daily system unconfirmed after freeze.'* ]] ||
     fail "unsafe preflight failed to stop for $key"
-  if rg -q '^fastboot (boot |reboot)' "$FAKE_PHONE_DIR/calls"; then
+  if grep -Eq '^fastboot (boot |reboot)' "$FAKE_PHONE_DIR/calls"; then
     fail "unsafe slot allowed boot for $key"
   fi
   rm -- "$answer"
@@ -87,10 +87,60 @@ status=0
   fail 'unresponsive bootloader did not leave an invalid pending item'
 printf 'daily\n' >"$FAKE_PHONE_DIR/mode"
 printf '9\n' >"$FAKE_PHONE_DIR/generation"
-before=$(rg -c '^fastboot boot ' "$FAKE_PHONE_DIR/calls")
+before=$(grep -Ec '^fastboot boot ' "$FAKE_PHONE_DIR/calls")
 status=0
 "$tool" "$runner" "$tmp/frozen-queue" "$tmp/frozen" daily-k3 1 >"$tmp/out" || status=$?
 [[ $status == 1 && $(<"$tmp/out") == 'freeze invalid-no-kernel-handover' &&
-   $(rg -c '^fastboot boot ' "$FAKE_PHONE_DIR/calls") == "$before" ]] ||
+   $(grep -Ec '^fastboot boot ' "$FAKE_PHONE_DIR/calls") == "$before" ]] ||
   fail 'resuming after hard freeze repeated or lost the invalid item'
 printf 'ok - fully frozen bootloader stops the queue until daily recovery\n'
+
+# A successful fastboot command followed by loss of fastboot and no SSH
+# is a candidate failure even when recovery has to wait for the owner.
+printf 'no ssh\n' >"$tmp/no-ssh.img"
+sum=$(sha256sum <"$tmp/no-ssh.img")
+printf 'no-ssh\tno-ssh.img\t%s\tram-candidate\tpass\n' "${sum%% *}" >"$tmp/no-ssh-queue"
+status=0
+"$tool" "$runner" "$tmp/no-ssh-queue" "$tmp/no-ssh" daily-k3 1 \
+  >"$tmp/out" 2>"$tmp/error" || status=$?
+[[ $status == 2 && ! -s $tmp/out && $(<"$FAKE_PHONE_DIR/mode") == ram-no-ssh &&
+   $(<"$tmp/no-ssh/item-no-ssh") == 'fail-no-ram-ssh '* ]] || fail 'missing RAM SSH was misclassified'
+printf 'daily\n' >"$FAKE_PHONE_DIR/mode"
+printf '10\n' >"$FAKE_PHONE_DIR/generation"
+status=0
+"$tool" "$runner" "$tmp/no-ssh-queue" "$tmp/no-ssh" daily-k3 1 >"$tmp/out" || status=$?
+[[ $status == 1 && $(<"$tmp/out") == 'no-ssh fail-no-ram-ssh' ]] || fail 'candidate failure was lost on resume'
+printf 'ok - disappearing fastboot and missing RAM SSH record a candidate failure\n'
+
+printf 'good image\n' >"$tmp/checksum.img"
+sum=$(sha256sum <"$tmp/checksum.img")
+printf 'checksum\tchecksum.img\t%s\tram-candidate\tpass\n' "${sum%% *}" >"$tmp/checksum-queue"
+for change in replace delete; do
+  printf 'good image\n' >"$tmp/checksum.img"
+  printf '%s\n' "$tmp/checksum.img" >"$FAKE_PHONE_DIR/$change-image"
+  : >"$FAKE_PHONE_DIR/calls"
+  status=0
+  "$tool" "$runner" "$tmp/checksum-queue" "$tmp/checksum-$change" daily-k3 2 >"$tmp/out" || status=$?
+  [[ $status == 1 && $(<"$tmp/out") == 'checksum invalid-image-checksum' &&
+     $(<"$FAKE_PHONE_DIR/mode") == daily ]] || fail "daily did not return after image $change"
+  if grep -Eq '^fastboot boot ' "$FAKE_PHONE_DIR/calls"; then
+    fail "image $change reached fastboot boot"
+  fi
+  if [[ -f $FAKE_PHONE_DIR/$change-image ]]; then
+    rm -- "$FAKE_PHONE_DIR/$change-image"
+  fi
+done
+printf 'ok - a replaced or deleted image is refused and daily returns\n'
+
+# The fake runner leaves a child alive after the bench exits, like an
+# SSH ControlPersist process. A second invocation must acquire the lock.
+: >"$FAKE_PHONE_DIR/linger"
+printf 'good image\n' >"$tmp/checksum.img"
+"$tool" "$runner" "$tmp/checksum-queue" "$tmp/linger" daily-k3 2 >"$tmp/out" ||
+  fail 'initial run with lingering runner child'
+linger_pid=$(<"$FAKE_PHONE_DIR/linger-pid")
+kill -0 "$linger_pid" 2>/dev/null || fail 'fixture child did not outlive runner'
+"$tool" "$runner" "$tmp/checksum-queue" "$tmp/linger" daily-k3 2 >"$tmp/out" ||
+  fail 'lingering child kept queue lock open'
+[[ $(<"$tmp/out") == 'checksum pass' ]] || fail 'result was lost after lingering runner'
+printf 'ok - lingering runner child does not hold the queue lock\n'
