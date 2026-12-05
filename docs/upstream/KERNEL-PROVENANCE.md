@@ -42,7 +42,9 @@ commit, oldest first; its row count is 64, equal to the count above.
   its pin (commit/tag), as stated in the commit message itself.
 - Licence: kernel and DTS work in this project is GPL-2.0 (AGENTS.md rule 5);
   the imported trees carry GPL/SPDX notices on their kernel files [V: audit
-  2026-12-05 section 10, "Licens og ophav"].
+  2026-12-05 section 10, "Licens og ophav"]. Rows that add a file quote that
+  file's SPDX header verbatim [V: `git -C ~/src/l show <commit>:<path>` on
+  each named file, 2026-12-05].
 - SOB: whether the commit message carries a `Signed-off-by:` trailer, with the
   trailer count in parentheses.
 - Owner action: what the owner must sign, or ask someone else for, before the
@@ -57,8 +59,8 @@ commit, oldest first; its row count is 64, equal to the count above.
 | 8b076e71d | arm64: dts: qcom: instantnoodlep: Enable UFS | Mikkel Inumineq Jørgensen | Own work; rail names/voltages/loads from the community instantnoodlep DTS (qualcomm-sm8250 tree, tag 7.2.0-dev) | GPL-2.0 | no | Owner adds SOB |
 | 284e61345 | arm64: dts: qcom: instantnoodlep: Enable USB peripheral | Mikkel Inumineq Jørgensen | Own work; supplies per the community instantnoodlep DTS (tag 7.2.0-dev) | GPL-2.0 | no | Owner adds SOB |
 | 405b50ea7 | arm64: dts: qcom: instantnoodlep: Add touchscreen | Mikkel Inumineq Jørgensen | Own work (touch controller wiring; S6SY761 protocol handled by the in-tree driver) | GPL-2.0 | yes (1) | None; SOB present |
-| 038b58878 | dt-bindings: display: panel: Add Samsung AMS678UW01 | Timo | Nura unofficial tree for this phone (github darknagel/oneplus-instantnoodlep-nura-unofficial), display series (patch 0003 lineage), by Timo | GPL-2.0 | yes (2) | Keep the author SOB; owner adds his own as porter if re-sent |
-| d670b84b6 | drm/panel: Add Samsung AMS678UW01 panel driver | Timo | Generated with the public linux-mdss-dsi-panel-driver-generator from the vendor DT of the owner factory image; brightness/PPS fixes squashed from Nura patches 0070/0115, by Timo | GPL-2.0 intended; vendor-DT-derived init sequences unproven [I] | yes (3) | Owner verifies licence/method of the vendor-derived sequences before any list send (audit 10, Licens og ophav); owner adds SOB |
+| 038b58878 | dt-bindings: display: panel: Add Samsung AMS678UW01 | Timo | Nura unofficial tree for this phone (github darknagel/oneplus-instantnoodlep-nura-unofficial, commit 498f7698), patch 0001 by Timo — this commit's diff has the same stable patch-id as that patch (07ad8e88c4e3f3de4adc17fa0798645b1479c5e6); Nura patch 0003 only changes the board DTS | GPL-2.0-only OR BSD-2-Clause (SPDX header of samsung,ams678uw01.yaml) | yes (2) | Keep the author SOB; owner adds his own as porter if re-sent |
+| d670b84b6 | drm/panel: Add Samsung AMS678UW01 panel driver | Timo | Generated with the public linux-mdss-dsi-panel-driver-generator from the vendor DT of the owner factory image; brightness/PPS fixes squashed from Nura patches 0070/0115, by Timo | GPL-2.0-only (file header of panel-samsung-ams678uw01.c); licence/method of the vendor-DT-derived init sequences unproven [I] | yes (3) | Owner verifies licence/method of the vendor-derived sequences before any list send (audit 10, Licens og ophav); owner adds SOB |
 | 9b4c0f323 | arm64: dts: qcom: instantnoodlep: Keep the boot framebuffer clocked | Timo | Split out of Nura patch 0003 by Timo; mainline sm8250-oneplus-common.dtsi precedent | GPL-2.0 | yes (2) | Keep the author SOB |
 | 7776abae6 | arm64: dts: qcom: instantnoodlep: Enable display | Timo | Split out of Nura patch 0003 by Timo; L14A/L11C values from the community sm8250-oneplus-instantnoodlep.dts | GPL-2.0 | yes (2) | Keep the author SOB |
 | 3f0630b87 | DO NOT UPSTREAM: match the stock dtbo root compatible qcom,kona | Mikkel Inumineq Jørgensen | Own test hack matching the stock dtbo root compatible | GPL-2.0 | no | Drop from any upstream series (device hack; superseded by the kona series) |
@@ -85,7 +87,7 @@ commit, oldest first; its row count is 64, equal to the count above.
 | 1d034afc2 | arm64: dts: qcom: instantnoodlep: Add a pmsg area to ramoops | Mikkel Inumineq Jørgensen | Own work (ramoops pmsg area) | GPL-2.0 | no | Owner adds SOB |
 | b1e9ea484 | DO NOT UPSTREAM: power: supply: qcom_pm8150b: load only by hand for testing | Mikkel Inumineq Jørgensen | Own test hack (drops the OF module alias so the charger loads by hand only) | GPL-2.0 | no | Drop from any upstream series (device hack; goes away when charging works unaided) |
 | ebb448f02 | dt-bindings: input: Describe Awinic AW8697 actuator parameters | Mikkel Inumineq Jørgensen | Own binding describing the parameters consumed by the public GPL haptics driver in the qualcomm-sm8250 tree (tag 7.2.0-dev) | GPL-2.0 | no | Owner adds SOB |
-| 53abaac40 | Input: aw8695 - add firmware-free AW8697 finite-burst support | Mikkel Inumineq Jørgensen | Port of Luca Weiss's aw8695-haptics driver from the public qualcomm-sm8250 tree (gitlab.nura.eco, commit 3c5440e9dd3c, tag 7.2.0-dev); copyright preserved; adapted (fixed-point sine at this actuator 170 Hz resonance, no vendor waveform firmware) | GPL-2.0-only for the imported driver | no | Keep Luca Weiss copyright; owner adds SOB as porter; ask the original author to ack on the lists if reachable |
+| 53abaac40 | Input: aw8695 - add firmware-free AW8697 finite-burst support | Mikkel Inumineq Jørgensen | Port of Luca Weiss's aw8695-haptics driver from the public qualcomm-sm8250 tree, pinned at <https://gitlab.nura.eco/soc/qualcomm-sm8250/linux/-/blob/3c5440e9dd3c3e3b5735ad8f1b22bdfd02c707d9/drivers/input/misc/aw8695-haptics.c> (resolves; GPL-2.0-only header with Luca Weiss's copyright; also tag 7.2.0-dev); copyright preserved; adapted (fixed-point sine at this actuator 170 Hz resonance, no vendor waveform firmware) | GPL-2.0-only for the imported driver (file header) | no | Keep Luca Weiss copyright; owner adds SOB as porter; ask the original author to ack on the lists if reachable |
 | 36c5d6329 | arm64: dts: qcom: instantnoodlep: Describe gated haptics and torch | Mikkel Inumineq Jørgensen | Wiring from Nura patches 0074 and 0075 (darknagel tree, commit 4e04b523eefa) | GPL-2.0 | no | Owner adds SOB; keep the Nura credit |
 | 196d3414f | arm64: dts: qcom: instantnoodlep: Enable ADSP | Mikkel Inumineq Jørgensen | Board wiring adapted from Nura patch 0005 (commit 4e04b523eefa) by Timo | GPL-2.0 | no | Owner adds SOB; keep the Timo credit |
 | 34a30a7c9 | arm64: dts: qcom: instantnoodlep: Enable WCD9385 on SoundWire | Mikkel Inumineq Jørgensen | Board wiring adapted from Nura patch 0005 (4e04b523eefa) | GPL-2.0 | no | Owner adds SOB; keep the Timo credit |
@@ -93,7 +95,7 @@ commit, oldest first; its row count is 64, equal to the count above.
 | eaad66e87 | arm64: dts: qcom: instantnoodlep: Enable VA digital microphones | Mikkel Inumineq Jørgensen | Board wiring adapted from Nura patch 0005 (4e04b523eefa) | GPL-2.0 | no | Owner adds SOB; keep the Timo credit |
 | f2bf1a42e | arm64: dts: qcom: instantnoodlep: Add q6 audio DAIs and sound card | Mikkel Inumineq Jørgensen | Board wiring adapted from Nura patch 0005 (4e04b523eefa) by Timo | GPL-2.0 | no | Owner adds SOB; keep the Timo credit |
 | 928d8d71e | arm64: dts: qcom: instantnoodlep: Tidy audio node formatting | Mikkel Inumineq Jørgensen | Own work (formatting tidy) | GPL-2.0 | no | Owner adds SOB |
-| 30179a9fb | dt-bindings: sound: add NXP/Goodix TFA9872/9873/9874 | Mikkel Inumineq Jørgensen | Own binding; boost-converter register codes deliberately not exposed (not documented in public sources) | GPL-2.0 (some DT bindings carry a BSD alternative) | no | Owner adds SOB |
+| 30179a9fb | dt-bindings: sound: add NXP/Goodix TFA9872/9873/9874 | Mikkel Inumineq Jørgensen | Own binding; boost-converter register codes deliberately not exposed (not documented in public sources) | (GPL-2.0-only OR BSD-2-Clause) (SPDX header of nxp,tfa987x.yaml) | no | Owner adds SOB |
 | c30937b7d | arm64: dts: qcom: instantnoodlep: Enable SLPI | Mikkel Inumineq Jørgensen | Own work; SLPI firmware is the device-specific image from the owner OTA (non-free, device-local) | GPL-2.0 | yes (1) | None; SOB present |
 | 387e5a362 | config: instantnoodlep: Add SLPI and SSC dependency fragment | Mikkel Inumineq Jørgensen | Own device config fragment | GPL-2.0 | yes (1) | None; SOB present (omamobile-only class, see MAINLINE-SUBMISSIONS) |
 | 1e3599331 | Revert "DO NOT UPSTREAM: match the stock dtbo root compatible qcom,kona" | Mikkel Inumineq Jørgensen | Own revert of 3f0630b87, local to this tree | GPL-2.0 | no | Drop from any upstream series (local only) |
@@ -133,8 +135,11 @@ commit, oldest first; its row count is 64, equal to the count above.
   instantnoodlep board DTS (community authors listed in row bb3afc25f), the
   pm8150b.dtsi, the qcom_pm8150b charger driver (Teguh Sobirin, based on the
   in-tree PMI8998 driver) and Luca Weiss's aw8695-haptics driver
-  (GPL-2.0-only). [V: commit messages of bb3afc25f, 42a1b3553, 879d253b3,
-  53abaac40.]
+  (GPL-2.0-only, pinned at
+  <https://gitlab.nura.eco/soc/qualcomm-sm8250/linux/-/blob/3c5440e9dd3c3e3b5735ad8f1b22bdfd02c707d9/drivers/input/misc/aw8695-haptics.c>).
+  [V: commit messages of bb3afc25f, 42a1b3553, 879d253b3, 53abaac40; the
+  pinned URL resolves and carries the GPL-2.0-only header with Luca Weiss's
+  copyright, checked 2026-12-05.]
 - **pmaports community tree**, cited via DTS-PORT-PLAN C:751-786 for the
   Type-C wiring in 82356a47c.
 - **Stock OnePlus 8 Pro DT/dtbo/firmware from the owner's own factory image**

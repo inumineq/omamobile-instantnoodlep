@@ -22,19 +22,19 @@ the rows below; the repo-carried modem patches (not in D) get their own rows.
 | Kona root-compatible replacement (SMEM SoC-ID fallback in ubwc, pd-mapper, cpufreq-dt-platdev) | 365266a4f, fa0731ea7, aaf46a9ab | A | Generic SoC-property fix; root-compatible matching is the fragile part this replaces. Design in KONA-ROOT-DESIGN.md, prepared as "upstreamable" in closed PR 84 | SOB missing on all three; W=1 builds; unknown-SoC-ID test (audit 04 A13) |
 | GMU fw_devlink sync_state | bd566b604 | A | Generic driver-core interaction fix in drm/msm/adreno; patch mirrored in device/instantnoodlep/patches/pm/ | SOB; phone gate PM-PLAN 4.5 not run |
 | Sony IMX471 DT support (binding + OF enumeration + board enable) | 0e3a40b96, 25f148fd9, a6e003033 | A | New sensor DT enumeration on top of the in-tree ACPI-only driver, plus binding; SOBs present | Phone gate CAMERA-PLAN 9.1 (streaming unverified) |
-| TFA987x speaker-amp series (binding in D + driver patch carried in the repo) | 30179a9fb (+ device/instantnoodlep/patches/audio-tfa987x/) | A | New ASoC codec driver, no vendor firmware or calibration data; gates green (worked example below) | SOB on the binding; phone gate AUDIO-M5-PLAN 9 (first sound unverified) |
+| TFA987x speaker-amp series (binding commit in D + driver patch carried in the repo) | 30179a9fb (+ device/instantnoodlep/patches/audio-tfa987x/) | A | New ASoC codec driver, no vendor firmware or calibration data; offline gates green, W=1 build pending (worked example below) | SOB on the binding; W=1 build; phone gate AUDIO-M5-PLAN 9 (first sound unverified) |
 | Awinic AW8697 haptics (binding + driver) | ebb448f02, 53abaac40 | A | Input driver + binding; imported driver is GPL-2.0-only with Luca Weiss's copyright preserved, no vendor waveform firmware | SOB; no maintainer has accepted the bring-up driver yet [I] |
 | Samsung AMS678UW01 panel (binding + DRM panel driver) | 038b58878, d670b84b6 | A, with caveat | New DRM panel driver; SOBs present; driver generated with the public panel-driver-generator from the vendor DT | Licence/method of the vendor-DT-derived init sequences must be proven before posting [I: audit 10, Licens og ophav — hold vendor-derived register data out until proven] |
-| Board DTS bring-up series for sm8250-oneplus-instantnoodlep (base board, UFS, USB, touch, keys, GPU, PM8009, Wi-Fi/BT, serial alias, gauge, ramoops, Type-C port/role switch, DP, display, audio nodes, ADSP/SLPI, haptics/torch, charger nodes, camera) | 7a4da9692, bb3afc25f, 8b076e71d, 284e61345, 405b50ea7, e3552ee8c, 88bd68943, f9f70c9ec, 3de481f9c, 49df00647, 551e80b28, 1d034afc2, 82356a47c, 3aa99ca31, 7776abae6, 9b4c0f323, 36c5d6329, 196d3414f, 34a30a7c9, b462c94a8, eaad66e87, f2bf1a42e, 928d8d71e, c30937b7d, 4238e0801, 42a1b3553, 9bf92d6df, 6be23650f, 65d9f6f28, 43a0a99ae, 9d509b0f9, a6e003033 | A (as one board series, binding first) | New board support is mainline material; several commits are ported from the Nura/community trees with credits kept in the messages | Only 24 of 64 commits carry a SOB; send as one dtbs_check-clean series after the driver/binding rows; vendor-derived values review |
+| Board DTS bring-up series for sm8250-oneplus-instantnoodlep (base board, UFS, USB, touch, keys, GPU, PM8009, Wi-Fi/BT, serial alias, gauge, ramoops, Type-C port/role switch with op-sink-microwatt, display, audio nodes, ADSP/SLPI, haptics/torch) | 7a4da9692, bb3afc25f, 8b076e71d, 284e61345, 405b50ea7, e3552ee8c, 88bd68943, f9f70c9ec, 3de481f9c, 49df00647, 551e80b28, 1d034afc2, 82356a47c, 3aa99ca31, 7776abae6, 9b4c0f323, 36c5d6329, 196d3414f, 34a30a7c9, b462c94a8, eaad66e87, f2bf1a42e, 928d8d71e, c30937b7d, 4238e0801, 9d509b0f9 | A (as one board series, binding first) | New board support is mainline material; several commits are ported from the Nura/community trees with credits kept in the messages. 9d509b0f9 (op-sink-microwatt) is assigned here, not to the daily row: tcpm_fw_get_caps() rejects the 82356a47c connector node without it, so it is board-DTS correctness, class A. Each of the 64 commits is assigned to exactly one row of this table: the charger-node commits 42a1b3553 and 9bf92d6df belong to the PM8150B charger row, the front-camera enable a6e003033 to the IMX471 row, 6be23650f and 65d9f6f28 to the QMP/DP row, and 43a0a99ae to the daily row | Only 24 of 64 commits carry a SOB; send as one dtbs_check-clean series after the driver/binding rows; vendor-derived values review |
 | FSA4480 USB2 routing in four-lane DP | 2e5c2b89d | A | Generic typec mux driver fix; verbatim port from the public Nura tree, author SOB present | Series hygiene only |
-| QMP/DP link-rate and DP-enable fixes | 65d9f6f28, 6be23650f | A (DTS parts ride with the board series; any drm/msm-side fix goes to dri-devel) | DisplayPort link rates up to HBR3 and DP enablement; ports with author SOB | None beyond SOB (present) |
+| QMP/DP link-rate and DP-enable fixes (assigned to this row, not duplicated in the board row) | 65d9f6f28, 6be23650f | A | DisplayPort link rates up to HBR3 (65d9f6f28) and DP enablement (6be23650f); both are board DTS commits sent with the board series to the Qualcomm DT maintainers, grouped here by theme; any drm/msm-side fix would go to dri-devel | None beyond SOB (present) |
 | Qualcomm PM8150B charger (driver + binding + pm8150b.dtsi + fixes) | 879d253b3, e8b80f131, 42a1b3553, 9bf92d6df, ff3eb881a, 5cc0e7c21, 4e117fe8a, 284633eb8, 3a8c545d6, 1d9be8943, dff74252a, e19809d5b | A | New power-supply driver based on the in-tree PMI8998 plus fixes; Roman Kuraev's fixes carry his SOB | Base driver needs Teguh Sobirin's SOB; Timo's three commits need his; e19809d5b's stock-derived constants need the licence check from KERNEL-PROVENANCE.md |
-| PCIe msi-parent binding (repo modem patch 0004) | device/instantnoodlep/patches/instantnoodlep/kernel-modem/0004 | A | Binding change for QCOM PCIe sm8250, allows an external MSI parent | Rides with the modem series; phone-gated |
-| Modem flashless SDX55 binding + board DTS (repo modem patches 0001, 0003) | same directory, 0001 and 0003 | A | DT binding + board nodes for the flashless modem | Private-state policy (MODEM-M5-DELTA gates A-C) blocks the phone test, not the DT send |
-| Daily-candidate commits (peripheral-only USB, camera off, i2c15/haptics, slpi merge fix, 5 V sink, op-sink-microwatt, daily Type-C role switching) | c5e256242, 67abd0378, 31a2c5e75, 3b00ba82f, 43a0a99ae, 9d509b0f9, 32be29867 | B | Daily-candidate choices of the omamobile device branch, not mainline material | Send only as a PR to the omamobile fork |
+| PCIe msi-parent binding (repo modem patch 0004) | patches/instantnoodlep/kernel-modem/0004 | A | Binding change for QCOM PCIe sm8250, allows an external MSI parent | Rides with the modem series; phone-gated |
+| Modem flashless SDX55 binding + board DTS (repo modem patches 0001, 0003) | patches/instantnoodlep/kernel-modem/0001 and 0003 | A | DT binding + board nodes for the flashless modem | Private-state policy (MODEM-M5-DELTA gates A-C) blocks the phone test, not the DT send |
+| Daily-candidate commits (peripheral-only USB, camera off, i2c15/haptics, slpi merge fix, 5 V sink cap, daily Type-C role switching) | c5e256242, 67abd0378, 31a2c5e75, 3b00ba82f, 43a0a99ae, 32be29867 | B | Daily-candidate choices of the omamobile device branch, not mainline material. 43a0a99ae (5 V sink cap) is assigned here, not to the board row: its message ties it to the daily state where no charger driver is bound (the charger loads by hand only, b1e9ea484) — a cross-series dependency on the class-A PM8150B charger row above, to be dropped or relaxed when that series lands, not a duplicate assignment | Send only as a PR to the omamobile fork |
 | Device config fragment (SLPI/SSC dependencies) | 387e5a362 | B | Per-device config fragments are the omamobile packaging model; mainline takes defconfig + DT only | omamobile fork PR only |
 | Device hacks to drop | 3f0630b87, 1e3599331, dd3b94625, b1e9ea484 | C | DO NOT UPSTREAM markers: stock-dtbo root-compatible match, its revert, the community charging_enabled property, the manual-load charger alias | Convert charging_enabled to mainline charge_behaviour before any future send; the rest stay local |
-| Sahara loader in its current form (repo modem patch 0002) | device/instantnoodlep/patches/instantnoodlep/kernel-modem/0002 | C (current form) | Bounded image-only MHI Sahara loader; LEDGER marks it mainline-ready, but audit 04 A14 rules the current form a device hack while the private-state policy is open | Owner decision on EFS/NV/DDR handling (MODEM-M5-DELTA); rework before sending |
+| Sahara loader in its current form (repo modem patch 0002) | patches/instantnoodlep/kernel-modem/0002 | C (current form) | Bounded image-only MHI Sahara loader; LEDGER marks it mainline-ready, but audit 04 A14 rules the current form a device hack while the private-state policy is open | Owner decision on EFS/NV/DDR handling (MODEM-M5-DELTA, see "Decisions for the owner"); rework before sending |
 
 ## Submission workflow
 
@@ -43,8 +43,14 @@ the rows below; the repo-carried modem patches (not in D) get their own rows.
 Recommended: **b4**, because it tracks the series on lore and collects review
 tags back into the branch. Alternative: `git format-patch` + `git send-email`
 with exactly the same gates — the requirements do not differ. Either way the
-series leaves from a clean branch based on the current maintainer tree
-(linux-next for mainline, the omamobile branch for the omarchy-mobile fork).
+series leaves from a clean branch based on the target's own tree: for mainline,
+the subsystem maintainer's tree and branch as given by the `T:` entry in
+MAINTAINERS and that subsystem's own instructions — the kernel's
+submitting-patches guide says most subsystem maintainers run their own trees
+and want patches prepared against those; linux-next is for integration checks
+when no subsystem tree applies. For class-B series, the omamobile branch of
+the omarchy-mobile fork. [V: kernel.org submitting-patches, "Obtain a current
+source tree"]
 
 1. Clean the series on that base branch: drop every class-C commit, add the
    missing SOBs, keep the original credits.
@@ -53,38 +59,50 @@ series leaves from a clean branch based on the current maintainer tree
    maintainers (addresses are produced at send time, never stored in docs).
 4. Write the cover letter: what and why, version history, testing summary,
    open questions. Class-B series go to the omamobile fork as a PR instead.
-5. Send: `b4 prep` the series, `b4 prep --cover-letter` for the cover, then
-   `b4 send` (or `git send-email` on the format-patch output).
-6. After replies, `b4 shazam` to collect Reviewed-by/Tested-by/Acked-by into
-   the branch; iterate with new `[PATCH vN]` versions via b4, and never rebase
-   a series that already has replies without saying so in the cover letter.
+5. Send: `b4 prep` the series, `b4 prep --edit-cover` for the cover letter
+   (non-interactive: `b4 prep --show-cover` > file, edit, then
+   `b4 prep --cover-from-file file`), then `b4 send` (or `git send-email` on
+   the format-patch output). [V: b4 contributor prep docs]
+6. After replies, `b4 trailers --update` (add `-i` to review each trailer
+   before applying) to collect Reviewed-by/Tested-by/Acked-by into the branch
+   commits. Do not run `b4 shazam` on a contributor branch: shazam retrieves a
+   posted series and applies it to the current branch (maintainer-side), so on
+   your own branch it would apply the posted patches on top of your work.
+   Iterate with new `[PATCH vN]` versions via b4, and never rebase a series
+   that already has replies without saying so in the cover letter.
+   [V: b4 contributor trailers docs; b4 am,shazam docs]
 
 ### DCO and the sign-off chain
 
-- Every commit in a sent series needs a `Signed-off-by:` from a human who
-  wrote or reviewed it (Developer Certificate of Origin); the kernel's
-  tooling rejects series without it.
+- Every commit in a sent series needs a `Signed-off-by:` from a human who can
+  certify the Developer's Certificate of Origin 1.1 clauses (a)–(d), using a
+  known identity — the kernel guide says there are "no anonymous
+  contributions". `Acked-by:` and `Reviewed-by:` record review and acceptance
+  but are not sign-offs and never satisfy the DCO. [V: kernel.org
+  submitting-patches, "Sign your work" and "When to use Acked-by: ..."]
 - Own commits (the owner authored 46 of the 64): the owner signs. 40 of the 64
   currently lack any SOB — that is the gap this closes.
-- Third-party commits: keep the original author and their SOB where present
-  (Roman Kuraev's 9 commits; Timo's display/panel commits). Where the author
-  did not sign (879d253b3 by Teguh Sobirin; ff3eb881a, dff74252a, e19809d5b by
-  Timo), ask the author on the list for a SOB, or record an Acked-by, or the
-  owner re-authors the change with the provenance kept in the message and
-  signs it himself.
+- Third-party commits: preserve the original attribution — never re-author a
+  commit to fix a missing trailer; the SoB chain must reflect the real route,
+  with the first SoB signalling primary authorship and the last SoB always
+  that of the developer submitting the patch. Keep the original author and
+  their SOB where present (Roman Kuraev's 9 commits; Timo's display/panel
+  commits). Where the author did not sign (879d253b3 by Teguh Sobirin;
+  ff3eb881a, dff74252a, e19809d5b by Timo), ask the author to add their own
+  SoB (a reply on the list is collected with `b4 trailers --update`).
+  Independently of that, the owner as the human submitter adds his own SoB
+  last, certifying DCO clause (b) where the work is under an appropriate open
+  licence. An Acked-by from anyone does not substitute for either sign-off.
 - LLM-authored commits (32be29867 authored by an LLM agent; bd566b604
-  co-authored by one): an LLM cannot hold the DCO. The owner must review the
-  change and add his own SOB; disclose tool assistance in the cover letter
-  where the list asks for it.
-- **The one owner decision still open (issue 186):** which identity signs on
-  the lists. AGENTS.md rule 4a pins the GitHub noreply address for the owner's
-  commits in this repo; issue 91 ruled that a public DCO identity in a trailer
-  is not private data. Options: (a) sign list submissions with the same
-  noreply identity — one identity everywhere, but some maintainers treat an
-  unreachable address as a smell; (b) the owner designates a separate reachable
-  identity used only in list postings, kept out of this repo and out of the
-  commits here. Record the decision in this section when made. This doc stores
-  no address either way. [I: decision pending with the owner]
+  co-authored by one): per the kernel's AI-coding-assistants guidance, AI
+  agents MUST NOT add Signed-off-by tags — only humans can legally certify the
+  DCO. The human submitter (the owner) reviews all LLM-generated code, ensures
+  licensing compliance, adds his own SoB, and takes full responsibility for
+  the contribution; disclose tool assistance in the cover letter where the
+  list asks for it. [V: kernel.org process/coding-assistants]
+- The sign-off identity the owner will use on the lists is an open owner
+  decision — see "Decisions for the owner" below. This doc stores no address
+  either way.
 
 ### Per-series checklist (run before every send)
 
@@ -92,33 +110,78 @@ series leaves from a clean branch based on the current maintainer tree
 - DT bindings: `dt_binding_check` clean; bindings go first in the series and to
   the devicetree list with its maintainers.
 - `W=1` build of every touched driver; `dtbs_check` for DTS changes.
-- `scripts/get_maintainer.pl` on each patch for recipients (list names: the
-  subsystem list plus linux-kernel; Qualcomm SoC changes also to the
-  linux-arm-msm list; devicetree changes to the devicetree list; ASoC to the
-  ALSA development list; DRM to dri-devel; USB/typec to the USB list; input to
-  the input list; power-supply to the power-supply/pm list).
+- `scripts/get_maintainer.pl` on each patch for recipients: the subsystem
+  list(s) it prints (Qualcomm SoC changes also to the linux-arm-msm list;
+  DT bindings to the devicetree list; ASoC to the linux-sound list; DRM to
+  dri-devel; USB/typec to the USB list; input to the input list; power-supply
+  to the power-supply list). `linux-kernel` is a list of last resort, used
+  only for patches that have no subsystem-specific list. [V: kernel.org
+  submitting-patches] Addresses are produced at send time, never stored in
+  docs.
 - Cover letter with version history and a testing summary; no private data.
 - Trailer hygiene: mainline does not recognise `Assisted-by`; strip LLM
   `Assisted-by`/co-author trailers from the sent series (keep them in our
   branch) and disclose tool use in the cover letter where asked;
   `Co-developed-by` only for human co-authors who also sign off.
 
-### Worked example: the TFA987x series to "ready to post"
+### Worked example: the TFA987x series walked through the checklist (nothing sent)
 
-Patch: `device/instantnoodlep/patches/audio-tfa987x/0001-ASoC-codecs-add-NXP-Goodix-TFA987X-TFA9872-9873-9874.patch`
-plus the `nxp,tfa987x.yaml` binding already in the base branch.
-[V: patches/audio-tfa987x/README.md — `tfa987x.o` compiles with zero
-warnings (clang 23.1.3, ARCH=arm64 LLVM=1), `dt_binding_check` clean,
-`checkpatch.pl --strict` 0/0/0 over 651 lines; run 2026-11-18.]
-Walk-through, without changing the patch: (1) apply to a fresh linux-next
-branch; (2) re-run the three gates above; (3) `get_maintainer.pl` names the
-ASoC maintainers and the ALSA development list for the driver (plus
-linux-kernel), and the devicetree list for the binding; (4) `b4 prep` the
-two-patch series with a cover letter ("ASoC: add NXP/Goodix TFA987x codec
-driver — no vendor firmware or calibration data; compile- and
-binding-checked; on-device sound test still pending"); (5) `b4 send`;
-(6) `b4 shazam` after replies. The patch content does not change in this
-walk-through [V: issue 186 scope].
+Series: two patches, binding first.
+
+1. `30179a9fb` — "dt-bindings: sound: add NXP/Goodix TFA9872/9873/9874", adds
+   `Documentation/devicetree/bindings/sound/nxp,tfa987x.yaml` (SPDX
+   `(GPL-2.0-only OR BSD-2-Clause)`), from the daily branch D. The binding is
+   NOT in `origin/omamobile` (`317d87dc`) [V: `git -C ~/src/l cat-file -e
+   origin/omamobile:Documentation/devicetree/bindings/sound/nxp,tfa987x.yaml`
+   fails, run 2026-12-05], so it must be an explicit patch of the series, not
+   assumed present in the base.
+2. `device/instantnoodlep/patches/audio-tfa987x/0001-ASoC-codecs-add-NXP-Goodix-TFA987X-TFA9872-9873-9874.patch`
+   — driver `sound/soc/codecs/tfa987x.c` (SPDX `GPL-2.0-only`).
+
+Checklist run and recorded results (no send):
+
+- checkpatch: `cat <patch> | scripts/checkpatch.pl --strict -` → 0 errors,
+  0 warnings, 0 checks over 651 lines [V: re-run 2026-12-05 with the kernel
+  tree's checkpatch.pl; first recorded 2026-11-18 in
+  patches/audio-tfa987x/README.md].
+- compile: `tfa987x.o` builds with zero warnings (clang 23.1.3,
+  `ARCH=arm64 LLVM=1`) [V: patches/audio-tfa987x/README.md, run 2026-11-18].
+- `dt_binding_check` on `nxp,tfa987x.yaml`: clean (CHKDT/LINT/STYLE/DTEX/DTC)
+  [V: same README, dtschema 2026.9].
+- W=1 build of the touched driver: not yet run — must run on the send branch
+  before `b4 send` [I].
+- Recipients, recorded without sending: `scripts/get_maintainer.pl`
+  (MAINTAINERS at the D head) on `sound/soc/codecs/tfa987x.c` and on
+  `Documentation/devicetree/bindings/sound/nxp,tfa987x.yaml` names the ASoC
+  maintainers (Liam Girdwood, Mark Brown) and the SOUND maintainers (Jaroslav
+  Kysela, Takashi Iwai), and the devicetree maintainers (Rob Herring,
+  Krzysztof Kozlowski, Conor Dooley); lists: the linux-sound list (ASoC) and
+  the devicetree list. `linux-kernel` is not added — it is a last-resort list
+  and subsystem lists exist. [V: run 2026-12-05; kernel.org submitting-patches]
+  Addresses are resolved at send time, never stored here.
+- Cover letter draft (v1, not sent):
+
+  ```
+  ASoC: add NXP/Goodix TFA987x (TFA9872/9873/9874) codec driver
+
+  The OnePlus 8 Pro carries two TFA9874 speaker amplifiers on i2c15. This
+  series adds the DT binding and an ASoC codec driver that programs the chips
+  directly over I2C. No vendor firmware, calibration data or decompiled code
+  is included; register field definitions are credited to the public
+  GPL-2.0-only community driver (NXP 2014-2020 register definitions). The
+  boost-converter DT ABI is deliberately not exposed.
+
+  Testing: tfa987x.o compiles with zero warnings (clang 23.1.3, ARCH=arm64
+  LLVM=1), dt_binding_check clean for the binding, checkpatch --strict 0/0/0.
+  W=1 build and the on-device sound test are still pending (phone-gated,
+  AUDIO-M5-PLAN 9). Version history: v1.
+  ```
+
+Send mechanics on the send branch (not done here, nothing is sent by this
+doc): `b4 prep` the two-patch series on the ASoC maintainer tree, `b4 prep
+--edit-cover` with the cover above, add the owner's SOB to 30179a9fb (it has
+none), run the W=1 gate, then `b4 send`; after replies `b4 trailers --update`.
+The patch content does not change in this walk-through [V: issue 186 scope].
 
 ### Privacy exclusions for any public posting (AGENTS.md rules 4/4a)
 
@@ -134,6 +197,27 @@ walk-through [V: issue 186 scope].
 - These two docs contain no addresses on purpose: a grep for the at-sign
   character on each prints 0.
 
+## Decisions for the owner
+
+1. **List sign-off identity (issue 186 done-when 1).** Which identity signs
+   list submissions. AGENTS.md rule 4a pins the GitHub noreply address for the
+   owner's commits in this repo; issue 91 ruled that a public DCO identity in
+   a trailer is not private data; the kernel requires a known identity for the
+   SoB. Options:
+   - (a) sign list submissions with the same GitHub noreply identity — one
+     identity everywhere; cost: some maintainers treat an unreachable address
+     as a smell and may ask for a reachable one;
+   - (b) the owner designates a separate reachable identity used only in list
+     postings, kept out of this repo and out of the commits here — cost: two
+     identities to keep consistent, and this repo cannot record which one was
+     used.
+   Every workflow step above holds under either option; this doc stores no
+   address either way. [I: decision pending with the owner]
+2. **Sahara loader EFS/NV/DDR handling (MODEM-M5-DELTA)** — referenced by the
+   class-C row in the classification table: whether and how the loader may
+   touch modem private state decides whether repo modem patch 0002 can ever
+   leave class C. [I: decision pending with the owner]
+
 ## Evidence
 
 - [V] Range, count and SOB census: commands and numbers in KERNEL-PROVENANCE.md
@@ -142,6 +226,21 @@ walk-through [V: issue 186 scope].
   blockers per carried patch; audit 2026-12-05 section 04 rows A8 and A14;
   audit 2026-12-05 section 10 "Licens og ophav" for the licence/provenance
   facts reused above.
-- [I] Items marked [I] in the tables: the sign-off identity decision, the
+- [V] Workflow commands checked against the tools' own documentation on
+  2026-12-05: b4 contributor prep (`b4 prep --edit-cover`, `--show-cover`,
+  `--cover-from-file`), b4 contributor trailers (`b4 trailers --update`), b4
+  am/shazam (shazam applies a posted series to the current branch), and the
+  kernel's submitting-patches guide (subsystem `T:` tree as the base,
+  linux-kernel a list of last resort, DCO sign-off rules) and
+  process/coding-assistants (AI agents must not add Signed-off-by).
+- [V] Worked example: checkpatch re-run 2026-12-05 (0/0/0, 651 lines);
+  get_maintainer.pl run 2026-12-05 on the driver and binding paths (recipients
+  recorded above); `origin/omamobile` checked not to contain
+  `nxp,tfa987x.yaml`; SPDX headers read with `git show` on the D head.
+- [I] Items marked [I] in the tables: the sign-off identity decision and the
+  Sahara EFS/NV/DDR decision (both under "Decisions for the owner"), the
   vendor-DT-derived sequence licence, maintainer acceptance of the AW8697
-  driver.
+  driver, the W=1 build of the TFA987x driver.
+- Index link (issue 186 done-when 3): `docs/upstream/README.md` or
+  `docs/upstream/LEDGER.md` should link this doc; both are shared files in
+  this wave, so the link is left to the coordinator.
