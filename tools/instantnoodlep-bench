@@ -9,6 +9,7 @@ usage() {
 [[ $# == 4 || $# == 5 ]] || usage
 runner=$1 queue=$2 state=$3 daily=$4 limit=${5:-120}
 host=${BENCH_HOST:-root@172.16.42.1}
+usb_root=${BENCH_USB_SYSFS:-/sys/bus/usb/devices}
 token='^[a-zA-Z0-9][a-zA-Z0-9._+-]*$'
 sysfs='^/sys(/[a-zA-Z0-9_:.+-]+)+$'
 [[ $daily =~ $token && $host =~ ^[a-zA-Z0-9][a-zA-Z0-9.@_-]*$ &&
@@ -58,7 +59,7 @@ run() {
   fi
 }
 
-phase() { deadline=$((SECONDS + limit)); }
+phase() { deadline=$((SECONDS + ${1:-limit})); }
 ssh_phone() { run ssh "$host" "$1"; }
 probe_release() { ssh_phone 'uname -r' 2>/dev/null; }
 probe_id() {
@@ -94,22 +95,29 @@ daily_boot() {
   boot_id=$(probe_id) || return 1
   [[ $boot_id != "${baseline:-}" ]]
 }
-ram_boot() { [[ $(probe_release) == "$release" ]]; }
+ram_boot() {
+  local candidate
+  candidate=$(probe_release) || return 1
+  [[ $candidate == "$release" ]] && return 0
+  [[ -z $candidate || $candidate == "$daily" ]] || unexpected_ssh=yes
+  return 1
+}
 
 # Input is deliberately data. Validate the entire queue and every check
 # before contacting the runner, including items after the current cursor.
 declare -a ids=()
-declare -A images hashes releases checks
+declare -A images hashes releases checks ssh_limits
 queue_dir=$(cd -- "$(dirname -- "$queue")" && pwd -P)
 manifest=$(printf '%s\n' "$host" "$daily"; sha256sum <"$queue")
 field=$'[^\t]+'
 tab=$'\t'
-row_pattern="^${field}${tab}${field}${tab}${field}${tab}${field}${tab}${field}$"
+row_pattern="^${field}${tab}${field}${tab}${field}${tab}${field}${tab}${field}(${tab}${field})?$"
 while IFS= read -r row || [[ -n $row ]]; do
   [[ $row =~ $row_pattern ]] || die 'Invalid queue row'
-  IFS=$'\t' read -r id image hash release script <<<"$row"
+  IFS=$'\t' read -r id image hash release script ssh_limit <<<"$row"
+  ssh_limit=${ssh_limit:-$limit}
   [[ $id =~ $token && $release =~ $token && $release != "$daily" &&
-     $hash =~ ^[a-f0-9]{64}$ && -n $image && -n $script &&
+     $ssh_limit =~ ^[1-9][0-9]{0,3}$ && $hash =~ ^[a-f0-9]{64}$ && -n $image && -n $script &&
      ! ${images[$id]+present} ]] || die 'Invalid queue row'
   [[ $image == /* ]] || image=$queue_dir/$image
   [[ $script == /* ]] || script=$queue_dir/$script
@@ -123,7 +131,7 @@ while IFS= read -r row || [[ -n $row ]]; do
   done <<<"$content"
   manifest+=$'\n'$(printf '%s' "$content" | sha256sum)
   ids+=("$id")
-  images[$id]=$image hashes[$id]=$hash releases[$id]=$release checks[$id]=$content
+  images[$id]=$image hashes[$id]=$hash releases[$id]=$release checks[$id]=$content ssh_limits[$id]=$ssh_limit
 done <"$queue"
 (( ${#ids[@]} )) || die 'Empty queue'
 fingerprint=$(printf '%s\n' "$manifest" | sha256sum)
@@ -141,34 +149,127 @@ if [[ -f $state/manifest ]]; then
 else
   save "$state/manifest" "$fingerprint"
 fi
+# AOSP fastboot identifies its USB interface by class/subclass/protocol
+# ff/42/03. Scan only host descriptors. A missing or unreadable USB
+# inventory, or several matching interfaces, cannot prove absence.
+fastboot_usb() (
+  shopt -s nullglob
+  local path class subclass protocol count=0
+  local -a hubs=("$usb_root"/usb[0-9]*)
+  [[ -r $usb_root && -x $usb_root && -d ${hubs[0]:-} ]] || { echo unknown; return; }
+  for path in "$usb_root"/*:*; do
+    if ! { read -r class <"$path/bInterfaceClass" &&
+           read -r subclass <"$path/bInterfaceSubClass" &&
+           read -r protocol <"$path/bInterfaceProtocol"; } 2>/dev/null ||
+       [[ ! $class =~ ^[[:xdigit:]]{2}$ || ! $subclass =~ ^[[:xdigit:]]{2}$ ||
+          ! $protocol =~ ^[[:xdigit:]]{2}$ ]]; then
+      echo unknown
+      return
+    fi
+    if [[ ${class,,}:${subclass,,}:${protocol,,} == ff:42:03 ]]; then
+      count=$((count + 1))
+    fi
+  done
+  case $count in
+    0) echo absent ;;
+    1) echo present ;;
+    *) echo unknown ;;
+  esac
+)
 
 return_route() {
+  local probe_limit=$deadline
   observed=$(probe_release)
   [[ $observed == "$daily" || $observed == "$release" ]] && return 0
+  [[ -z $observed ]] || unexpected_ssh=yes
+  # Leave repeated opportunities to see late SSH while fastboot has no
+  # responding device. The overall recovery deadline still applies.
+  if (( deadline > SECONDS + 1 )); then deadline=$((SECONDS + 1)); fi
   if slot_is current-slot b; then
     observed=:bootloader
+    deadline=$probe_limit
     return 0
   fi
+  deadline=$probe_limit
   return 1
 }
-recover_daily() {
-  local observed
-  phase
-  if wait_for return_route; then
-    case "$observed" in
-      "$daily") daily_boot && return 0
-                ssh_phone 'systemctl reboot' >/dev/null 2>&1 || : ;;
-      "$release") ssh_phone 'systemctl reboot' >/dev/null 2>&1 || : ;;
-      :bootloader) if safe_slot; then run fastboot reboot >/dev/null 2>&1 || :; fi ;;
-    esac
-  fi
-  phase
-  if ! wait_for daily_boot; then
-    die "Daily system unconfirmed after $id. Restore it using the runbook, then resume."
+
+resolve_missing_ssh() {
+  local usb_after
+  usb_after=$(fastboot_usb)
+  if [[ $handoff == responded || $observed == :bootloader ]]; then
+    collect invalid-no-kernel-handover
+  elif [[ $handoff == present || $usb_after == present ]]; then
+    collect invalid-bootloader-frozen
+  elif [[ $usb_before == present && $handoff == absent && $usb_after == absent &&
+          -z $unexpected_ssh && ( -z $observed || $observed == "$daily" ) ]]; then
+    collect fail-no-ram-ssh
+  else
+    collect invalid-handoff-unknown
   fi
 }
 
-collect() { save "$record" "$1 $baseline"; }
+recovery_stopped() {
+  local status
+  printf 'Daily system unconfirmed after %s. Restore it using the runbook, then resume.\n' "$id" >&2
+  read -r status _ <"$record"
+  print_result "$status" >&2
+  exit 2
+}
+
+recover_daily() {
+  local observed=
+  phase
+  if ! wait_for return_route && [[ -n $handoff ]]; then
+    # Keep looking for the candidate through the final recovery window.
+    # A getvar attempt can consume its last second, so probe SSH once more.
+    phase
+    if ! wait_for return_route; then
+      phase
+      observed=$(probe_release) || :
+    fi
+  fi
+  if [[ -n $handoff ]]; then
+    if [[ $observed == "$release" ]]; then
+      measure_ssh late
+      phase
+      if ram_boot; then run_checks; else collect invalid-late-ssh; fi
+    else
+      resolve_missing_ssh
+      case "$observed" in
+        "$daily"|:bootloader) ;;
+        *) recovery_stopped ;;
+      esac
+    fi
+    phase
+  fi
+  case "$observed" in
+    "$daily") daily_boot && return 0
+              ssh_phone 'systemctl reboot' >/dev/null 2>&1 || : ;;
+    "$release") ssh_phone 'systemctl reboot' >/dev/null 2>&1 || : ;;
+    :bootloader) if safe_slot; then run fastboot reboot >/dev/null 2>&1 || :; fi ;;
+  esac
+  phase
+  wait_for daily_boot || recovery_stopped
+}
+
+owner_note='ask owner whether kernel text appeared on screen'
+collect() {
+  local note=
+  if [[ $1 == fail-no-ram-ssh || $1 == done-fail-no-ram-ssh ]]; then note=$owner_note; fi
+  save "$record" "$1 $baseline $ssh_seconds $ssh_timing${note:+ $note}"
+}
+measure_ssh() {
+  ssh_seconds=$((SECONDS - boot_start))
+  ssh_timing=$1
+  collect active
+}
+print_result() {
+  printf '%s %s ssh_seconds=%s ssh_timing=%s' "$id" "$1" "$ssh_seconds" "$ssh_timing"
+  if [[ $1 == fail-no-ram-ssh ]]; then printf ' (%s)' "$owner_note"; fi
+  printf '\n'
+}
+
 run_checks() {
   local check status
   while IFS= read -r check; do
@@ -178,7 +279,9 @@ run_checks() {
       status=$?
     fi
     case "$status" in
-      124|137|255) collect invalid-test-transport ;;
+      124|137|255)
+        if [[ $ssh_timing == late ]]; then collect invalid-late-ssh
+        else collect invalid-test-transport; fi ;;
       *) collect fail ;;
     esac
     return
@@ -218,12 +321,14 @@ start_item() {
           step=return-daily
         fi ;;
       ram-start)
+        usb_before=$(fastboot_usb)
         if ! image_matches; then
           collect invalid-image-checksum
           step=return-daily
           continue
         fi
         phase
+        boot_start=$SECONDS
         if run fastboot boot "${images[$id]}" >/dev/null 2>&1; then
           step=wait-ram-ssh
         else
@@ -234,16 +339,18 @@ start_item() {
           step=return-daily
         fi ;;
       wait-ram-ssh)
+        phase "${ssh_limits[$id]}"
         if wait_for ram_boot; then
+          measure_ssh on-time
           step=test-and-collect
         else
           step=diagnose-handoff
         fi ;;
       diagnose-handoff)
         if run fastboot getvar current-slot >/dev/null 2>&1; then
-          collect invalid-no-kernel-handover
+          handoff=responded
         else
-          collect fail-no-ram-ssh
+          handoff=$(fastboot_usb)
         fi
         step=return-daily ;;
       test-and-collect)
@@ -256,11 +363,14 @@ start_item() {
 result=0
 for id in "${ids[@]}"; do
   release=${releases[$id]} record=$state/item-$id
-  baseline=
+  baseline='' handoff='' usb_before='' unexpected_ssh=''
+  ssh_seconds=unobserved ssh_timing=unobserved
   if [[ -f $record ]]; then
-    read -r status baseline <"$record"
+    read -r status baseline ssh_seconds ssh_timing _ <"$record"
+    ssh_seconds=${ssh_seconds:-unobserved}
+    ssh_timing=${ssh_timing:-unobserved}
     case "$status" in
-      done-*) printf '%s %s\n' "$id" "${status#done-}"
+      done-*) print_result "${status#done-}"
               [[ $status == done-pass ]] || result=1
               continue ;;
       active) collect invalid-interrupted ;;
@@ -273,7 +383,7 @@ for id in "${ids[@]}"; do
   recover_daily
   read -r status _ <"$record"
   collect "done-$status"
-  printf '%s %s\n' "$id" "$status"
+  print_result "$status"
   [[ $status == pass ]] || result=1
 done
 exit "$result"

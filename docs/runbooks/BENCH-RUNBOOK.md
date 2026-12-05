@@ -9,10 +9,12 @@ before using the bench. [Daily K3 plan](../../device/instantnoodlep/DAILY-K3-PLA
 ## Prepare the queue
 
 [V] Create a tab-separated file with one row per item, in run order, with
-five fields and no header. The fields are a unique slug, image path, SHA-256
-of that image, expected candidate `uname -r`, and check script path.
-Relative paths are relative to the queue file. Give the candidate and the
-installed daily kernel distinct releases so SSH can distinguish them.
+five required fields and no header. The fields are a unique slug, image
+path, SHA-256 of that image, expected candidate `uname -r`, and check script
+path. An optional sixth field sets the candidate SSH deadline in seconds.
+It defaults to the state timeout. Relative paths are relative to the queue
+file. Give the candidate and the installed daily kernel distinct releases
+so SSH can distinguish them.
 [Queue validation and probes](../../tools/instantnoodlep-bench).
 
 [V] Each check script has one read-only SSH check per line. Accepted lines
@@ -48,15 +50,39 @@ resuming. Run only one bench against a phone.
 tools/instantnoodlep-bench env queue.tsv bench-state DAILY_KERNEL_RELEASE 120
 ```
 
-[V] Expect a slug and disposition for each finished item. If RAM SSH misses
-its deadline after a successful `fastboot boot`, the bench probes
-`getvar current-slot`. A fastboot response records `invalid-no-kernel-handover`.
-If fastboot has also stopped answering, the bench records `fail-no-ram-ssh`
-as a candidate failure. A timed-out boot command is still invalid.
-A failed check after SSH is a test failure. A scratch journal records the
-result before the return reboot. An interrupted item without a recorded
-result resumes as `invalid-interrupted`. A saved result is retained. The next item starts
-only after the daily release is confirmed on a different boot ID. Exit 0
+[V] Each item reports `ssh_seconds` from the start of `fastboot boot` to
+the first confirmed candidate release, in whole seconds. A missing
+observation is printed as `unobserved`. The timing field says whether the
+observation came within the candidate SSH wait or during recovery. The
+journal retains the measurement across a restart. Pending results are
+printed to standard error if daily recovery stops the queue.
+[State machine and journal](../../tools/instantnoodlep-bench).
+
+[V] After a successful RAM boot request misses its SSH deadline, the bench
+probes `getvar current-slot` and looks for the standard fastboot USB
+interface on the host. The default inventory is `/sys/bus/usb/devices`.
+`BENCH_USB_SYSFS` can point to an equivalent tree for offline tests.
+[Host USB scan](../../tools/instantnoodlep-bench),
+[AOSP fastboot USB interface matching](https://android.googlesource.com/platform/system/core/%2B/d741c23288096e47928e64a2a27ed764487fe694/fastboot/fastboot.cpp).
+
+[V] Late candidate SSH takes precedence over the missing-handoff diagnosis.
+Recovery keeps probing for the candidate through its final wait. The
+bench runs checks if the late candidate still answers. If it disappears
+before checks finish, the outcome is `invalid-late-ssh`. Otherwise the
+checks determine the result. If no candidate SSH is confirmed, outcomes
+depend on the transport evidence.
+[Handoff and recovery logic](../../tools/instantnoodlep-bench).
+
+| Observation | Outcome |
+| --- | --- |
+| Fastboot answers after the boot request | `invalid-no-kernel-handover` |
+| Fastboot is unresponsive and its interface is still enumerated | `invalid-bootloader-frozen` |
+| The previously observed fastboot interface is absent and recovery also finds no candidate SSH | `fail-no-ram-ssh`, with a note to ask whether kernel text appeared |
+| USB inventory is unavailable, ambiguous, or cannot establish the transition | `invalid-handoff-unknown` |
+
+[V] A timed-out boot command is invalid. The next item starts only after
+the daily release is confirmed on a different boot ID. An interrupted
+item without a recorded result resumes as `invalid-interrupted`. Exit 0
 means all items passed, 1 means at least one result failed or was invalid,
 and 2 means the run stopped on an input or recovery error.
 [State machine and journal](../../tools/instantnoodlep-bench).
@@ -75,6 +101,10 @@ the daily recovery path.
 [V] The slot B power plan documents the owner's forced restart as holding
 Power + Volume Up for 10–30 seconds.
 [Power plan, R6](../../device/instantnoodlep/POWER-M5-PLAN.md#L253).
+
+[I] Hardware testing needs to establish whether a frozen OnePlus bootloader
+stays USB-enumerated and whether the host fastboot client hangs until timeout
+or fails promptly against a device that stops answering.
 
 [I] If the bootloader and USB SSH stay unresponsive, recovery may require
 that forced restart. For `fail-no-ram-ssh`, ask the owner whether kernel
