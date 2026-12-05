@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Fake argv runner. FAKE_PHONE_DIR holds mutable state, separate from fixtures.
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+state=${FAKE_PHONE_DIR:?Set FAKE_PHONE_DIR to a scratch directory}
+mode=$(<"$state/mode")
+generation=$(<"$state/generation")
+printf '%s\n' "$*" >>"$state/calls"
+
+daily() {
+  printf '%s\n' daily >"$state/mode"
+  printf '%s\n' "$((generation + 1))" >"$state/generation"
+}
+case "$1" in
+  fastboot)
+    [[ $mode == bootloader ]] || exit 1
+    case "$2" in
+      getvar)
+        answer=${3//:/-}
+        [[ -f $root/answers/$answer ]] || exit 2
+        if [[ -f $state/$answer ]]; then
+          cat -- "$state/$answer" >&2
+        else
+          cat -- "$root/answers/$answer" >&2
+        fi ;;
+      boot)
+        # ABL accepts the first image but never hands off to a kernel.
+        if [[ ${3##*/} != freeze.img ]]; then
+          printf '%s\n' ram >"$state/mode"
+        elif [[ -f $state/hard-freeze ]]; then
+          printf '%s\n' frozen >"$state/mode"
+        fi ;;
+      reboot) daily ;;
+      *) exit 2 ;;
+    esac ;;
+  ssh)
+    [[ $mode == daily || $mode == ram ]] || exit 255
+    command=${!#}
+    case "$command" in
+      'uname -r') cat -- "$root/answers/$mode-release" ;;
+      'cat /proc/sys/kernel/random/boot_id')
+        printf '00000000-0000-0000-0000-%012x\n' "$generation" ;;
+      'systemctl reboot --reboot-argument=bootloader')
+        printf '%s\n' bootloader >"$state/mode" ;;
+      'systemctl reboot')
+        daily
+        if [[ -n ${FAKE_INTERRUPT_PID:-} && $generation == 3 ]]; then
+          kill -KILL "$FAKE_INTERRUPT_PID"
+        fi ;;
+      true) [[ $mode == ram ]] ;;
+      'test -r /sys/'*) [[ $mode == ram && -r $root${command:8} ]] ;;
+      'test -e /sys/'*) [[ $mode == ram && -e $root${command:8} ]] ;;
+      *) exit 2 ;;
+    esac ;;
+  *) exit 2 ;;
+esac

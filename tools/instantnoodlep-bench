@@ -1,0 +1,256 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+die() { printf '%s\n' "$*" >&2; exit 2; }
+usage() {
+  die "Usage: instantnoodlep-bench RUNNER QUEUE STATE DAILY_RELEASE [STATE_TIMEOUT_SECONDS]"
+}
+[[ $# == 4 || $# == 5 ]] || usage
+runner=$1 queue=$2 state=$3 daily=$4 limit=${5:-120}
+host=${BENCH_HOST:-root@172.16.42.1}
+token='^[a-zA-Z0-9][a-zA-Z0-9._+-]*$'
+sysfs='^/sys(/[a-zA-Z0-9_:.+-]+)+$'
+[[ $daily =~ $token && $host =~ ^[a-zA-Z0-9][a-zA-Z0-9.@_-]*$ &&
+   $limit =~ ^[1-9][0-9]{0,3}$ ]] || usage
+[[ -r $queue ]] || die 'Cannot read queue'
+command -v -- "$runner" >/dev/null || die 'Runner unavailable'
+
+# The SSH client passes one remote command string. Validate that whole
+# string, including arguments, before giving any argv to the runner.
+read_check() {
+  local check=$1 path
+  [[ $check == 'true' ]] && return 0
+  [[ $check == 'test -r '* || $check == 'test -e '* ]] || return 1
+  path=${check:8}
+  [[ $path =~ $sysfs && /$path/ != */../* && /$path/ != */./* ]]
+}
+
+run() {
+  local remaining=$((deadline - SECONDS))
+  case "$1:$#" in
+    fastboot:2) [[ $2 == reboot ]] || die 'Refused runner command' ;;
+    fastboot:3)
+      case "$2" in
+        getvar) case "$3" in
+          current-slot|slot-successful:b|slot-unbootable:b) ;;
+          *) die 'Refused runner command' ;;
+        esac ;;
+        boot) [[ $3 == /* && -f $3 ]] || die 'Refused runner command' ;;
+        *) die 'Refused runner command' ;;
+      esac ;;
+    ssh:3)
+      [[ $2 == "$host" ]] || die 'Refused runner command'
+      case "$3" in
+        'uname -r'|'cat /proc/sys/kernel/random/boot_id'|        'systemctl reboot'|'systemctl reboot --reboot-argument=bootloader') ;;
+        *) read_check "$3" || die 'Refused runner command' ;;
+      esac
+      ;;
+    *) die 'Refused runner command' ;;
+  esac
+  (( remaining > 0 )) || return 124
+  if [[ $1 == ssh ]]; then
+    timeout -k 1 "$remaining" "$runner" ssh -n -o BatchMode=yes -o ConnectTimeout=3 "${@:2}"
+  else
+    timeout -k 1 "$remaining" "$runner" "$@" </dev/null
+  fi
+}
+
+phase() { deadline=$((SECONDS + limit)); }
+ssh_phone() { run ssh "$host" "$1"; }
+probe_release() { ssh_phone 'uname -r' 2>/dev/null; }
+probe_id() {
+  local value
+  value=$(ssh_phone 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null) || return 1
+  [[ $value =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]] || return 1
+  printf '%s\n' "$value"
+}
+slot_is() {
+  local output
+  output=$(run fastboot getvar "$1" 2>&1) || return 1
+  awk -v key="$1: " -v expected="$1: $2" '
+    {
+      sub(/\r$/, "")
+      sub(/^\(bootloader\) /, "")
+      if (index($0, key) == 1) { fields++; if ($0 == expected) matches++ }
+    }
+    END { exit !(fields == 1 && matches == 1) }
+  ' <<<"$output"
+}
+safe_slot() {
+  slot_is current-slot b && slot_is slot-successful:b yes && slot_is slot-unbootable:b no
+}
+wait_for() {
+  while (( SECONDS < deadline )); do
+    "$@" && return 0
+    (( SECONDS < deadline )) && sleep 0.2
+  done
+  return 1
+}
+daily_boot() {
+  [[ $(probe_release) == "$daily" ]] || return 1
+  boot_id=$(probe_id) || return 1
+  [[ $boot_id != "${baseline:-}" ]]
+}
+ram_boot() { [[ $(probe_release) == "$release" ]]; }
+
+# Input is deliberately data. Validate the entire queue and every check
+# before contacting the runner, including items after the current cursor.
+declare -a ids=()
+declare -A images releases checks
+queue_dir=$(cd -- "$(dirname -- "$queue")" && pwd -P)
+manifest=$(printf '%s\n' "$host" "$daily"; sha256sum <"$queue")
+field=$'[^\t]+'
+tab=$'\t'
+row_pattern="^${field}${tab}${field}${tab}${field}${tab}${field}${tab}${field}$"
+while IFS= read -r row || [[ -n $row ]]; do
+  [[ $row =~ $row_pattern ]] || die 'Invalid queue row'
+  IFS=$'\t' read -r id image hash release script <<<"$row"
+  [[ $id =~ $token && $release =~ $token && $release != "$daily" &&
+     $hash =~ ^[a-f0-9]{64}$ && -n $image && -n $script &&
+     ! ${images[$id]+present} ]] || die 'Invalid queue row'
+  [[ $image == /* ]] || image=$queue_dir/$image
+  [[ $script == /* ]] || script=$queue_dir/$script
+  [[ -f $image && -r $image && -f $script && -r $script ]] || die "Missing input for $id"
+  sum=$(sha256sum <"$image")
+  [[ ${sum%% *} == "$hash" ]] || die "Image checksum mismatch for $id"
+  content=$(<"$script")
+  [[ -n $content ]] || die "Empty check script for $id"
+  while IFS= read -r check; do
+    read_check "$check" || die "Refused command in check script for $id"
+  done <<<"$content"
+  manifest+=$'\n'$(printf '%s' "$content" | sha256sum)
+  ids+=("$id")
+  images[$id]=$image releases[$id]=$release checks[$id]=$content
+done <"$queue"
+(( ${#ids[@]} )) || die 'Empty queue'
+fingerprint=$(printf '%s\n' "$manifest" | sha256sum)
+
+umask 077
+mkdir -p -- "$state"
+exec {lock}>"$state/lock"
+flock -n "$lock" || die 'Queue already running'
+save() {
+  printf '%s\n' "$2" >"$1.new"
+  mv -fT -- "$1.new" "$1"
+}
+if [[ -f $state/manifest ]]; then
+  [[ $(<"$state/manifest") == "$fingerprint" ]] || die 'Queue inputs changed'
+else
+  save "$state/manifest" "$fingerprint"
+fi
+
+return_route() {
+  observed=$(probe_release)
+  [[ $observed == "$daily" || $observed == "$release" ]] && return 0
+  if slot_is current-slot b; then
+    observed=:bootloader
+    return 0
+  fi
+  return 1
+}
+recover_daily() {
+  local observed
+  phase
+  if wait_for return_route; then
+    case "$observed" in
+      "$daily") daily_boot && return 0
+                ssh_phone 'systemctl reboot' >/dev/null 2>&1 || : ;;
+      "$release") ssh_phone 'systemctl reboot' >/dev/null 2>&1 || : ;;
+      :bootloader) if safe_slot; then run fastboot reboot >/dev/null 2>&1 || :; fi ;;
+    esac
+  fi
+  phase
+  if ! wait_for daily_boot; then
+    die "Daily system unconfirmed after $id. Restore it using the runbook, then resume."
+  fi
+}
+
+collect() { save "$record" "$1 $baseline"; }
+run_checks() {
+  local check status
+  while IFS= read -r check; do
+    if ssh_phone "$check" >/dev/null 2>&1; then
+      continue
+    else
+      status=$?
+    fi
+    case "$status" in
+      124|137|255) collect invalid-test-transport ;;
+      *) collect fail ;;
+    esac
+    return
+  done <<<"${checks[$id]}"
+  collect pass
+}
+
+# A journal entry is written before the first reboot. Only the return
+# path is replayable once that entry exists.
+start_item() {
+  local step=daily
+  while [[ $step != return-daily ]]; do
+    phase
+    case "$step" in
+      daily)
+        wait_for daily_boot || die "Daily system unconfirmed before $id"
+        baseline=$boot_id
+        collect active
+        step=reboot-bootloader ;;
+      reboot-bootloader)
+        ssh_phone 'systemctl reboot --reboot-argument=bootloader' >/dev/null 2>&1 || :
+        step=slot-preflight ;;
+      slot-preflight)
+        if wait_for slot_is current-slot b && safe_slot; then
+          step=ram-start
+        else
+          collect invalid-slot-preflight
+          step=return-daily
+        fi ;;
+      ram-start)
+        if run fastboot boot "${images[$id]}" >/dev/null 2>&1; then
+          step=wait-ram-ssh
+        else
+          case $? in
+            124|137) collect invalid-no-kernel-handover ;;
+            *) collect invalid-ram-boot ;;
+          esac
+          step=return-daily
+        fi ;;
+      wait-ram-ssh)
+        if wait_for ram_boot; then
+          step=test-and-collect
+        else
+          collect invalid-no-kernel-handover
+          step=return-daily
+        fi ;;
+      test-and-collect)
+        run_checks
+        step=return-daily ;;
+    esac
+  done
+}
+
+result=0
+for id in "${ids[@]}"; do
+  release=${releases[$id]} record=$state/item-$id
+  baseline=
+  if [[ -f $record ]]; then
+    read -r status baseline <"$record"
+    case "$status" in
+      done-*) printf '%s %s\n' "$id" "${status#done-}"
+              [[ $status == done-pass ]] || result=1
+              continue ;;
+      active) collect invalid-interrupted ;;
+      pass|fail|invalid-*) ;;
+      *) die "Unrecognized journal entry for $id" ;;
+    esac
+  else
+    start_item
+  fi
+  recover_daily
+  read -r status _ <"$record"
+  collect "done-$status"
+  printf '%s %s\n' "$id" "$status"
+  [[ $status == pass ]] || result=1
+done
+exit "$result"

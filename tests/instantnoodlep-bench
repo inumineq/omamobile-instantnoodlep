@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+tool=${TOOL:-$root/tools/instantnoodlep-bench}
+runner=$root/tests/fixtures/fake-phone/run
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
+
+export BENCH_HOST=fake-phone
+export FAKE_PHONE_DIR=$tmp/phone
+mkdir "$FAKE_PHONE_DIR"
+printf 'daily\n' >"$FAKE_PHONE_DIR/mode"
+printf '1\n' >"$FAKE_PHONE_DIR/generation"
+printf 'test -r /sys/class/power_supply/battery/capacity\n' >"$tmp/pass"
+printf 'test -e /sys/class/power_supply/battery/missing\n' >"$tmp/fail"
+for id in freeze fail pass; do
+  printf '%s\n' "$id" >"$tmp/$id.img"
+  sum=$(sha256sum <"$tmp/$id.img")
+  script=pass
+  [[ $id != fail ]] || script=fail
+  printf '%s\t%s.img\t%s\tram-candidate\t%s\n' "$id" "$id" "${sum%% *}" "$script"
+done >"$tmp/queue"
+
+args=("$runner" "$tmp/queue" "$tmp/state" daily-k3 2)
+(
+  bash -c 'export FAKE_INTERRUPT_PID=$$; exec "$@"' bash "$tool" "${args[@]}"
+) >"$tmp/first" 2>"$tmp/killed" &
+pid=$!
+status=0
+{ wait "$pid" || status=$?; } 2>/dev/null
+[[ $status == 137 && $(<"$tmp/state/item-pass") == 'pass '* ]] || fail 'restart fixture interrupted the wrong phase'
+[[ $(<"$tmp/first") == $'freeze invalid-no-kernel-handover\nfail fail' ]] || fail 'initial dispositions'
+status=0
+"$tool" "${args[@]}" >"$tmp/resumed" || status=$?
+[[ $status == 1 && $(<"$tmp/resumed") == $'freeze invalid-no-kernel-handover\nfail fail\npass pass' ]] ||
+  fail 'resumed dispositions'
+[[ $(<"$FAKE_PHONE_DIR/mode") == daily ]] || fail 'daily did not return'
+[[ $(rg -c '^fastboot boot ' "$FAKE_PHONE_DIR/calls") == 3 &&
+   $(rg -c ' test -[re] /sys/' "$FAKE_PHONE_DIR/calls") == 2 ]] || fail 'run was repeated or freeze ran checks'
+printf 'ok - three items, freeze invalid, failed check retained, interrupted queue resumed\n'
+
+before=$(wc -l <"$FAKE_PHONE_DIR/calls")
+for forbidden in 'fastboot flash boot_b image' 'fastboot erase userdata' \
+  'fastboot set_active a' 'fastboot oem unlock' 'fastboot flashing unlock' \
+  'dd if=image of=/dev/block/boot_b' 'test -r /sys/class; reboot'; do
+  printf '%s\n' "$forbidden" >"$tmp/pass"
+  status=0
+  "$tool" "${args[@]}" >"$tmp/out" 2>"$tmp/error" || status=$?
+  [[ $status == 2 && $(<"$tmp/error") == 'Refused command in check script for freeze' ]] ||
+    fail "accepted forbidden check $forbidden"
+done
+[[ $(wc -l <"$FAKE_PHONE_DIR/calls") == "$before" ]] || fail 'refused commands reached the runner'
+printf 'test -r /sys/class/power_supply/battery/capacity\n' >"$tmp/pass"
+printf 'ok - flash, erase, slot changes, OEM and flashing commands, block writes and shell injection refused\n'
+
+for bad in 'current-slot:a' 'slot-successful:b:no' 'slot-unbootable:b:yes'; do
+  key=${bad%:*}
+  answer=$FAKE_PHONE_DIR/${key//:/-}
+  printf '%s: %s\n' "$key" "${bad##*:}" >"$answer"
+  printf 'daily\n' >"$FAKE_PHONE_DIR/mode"
+  : >"$FAKE_PHONE_DIR/calls"
+  status=0
+  "$tool" "$runner" "$tmp/queue" "$tmp/unsafe-${key//:/-}" daily-k3 1 \
+    >"$tmp/out" 2>"$tmp/error" || status=$?
+  [[ $status == 2 && $(<"$tmp/error") == 'Daily system unconfirmed after freeze.'* ]] ||
+    fail "unsafe preflight failed to stop for $key"
+  if rg -q '^fastboot (boot |reboot)' "$FAKE_PHONE_DIR/calls"; then
+    fail "unsafe slot allowed boot for $key"
+  fi
+  rm -- "$answer"
+done
+printf 'ok - slot-B preflight rejects active A, unsuccessful B and unbootable B\n'
+
+# If the bootloader itself stops responding, require recovery before
+# advancing the queue. Simulate the owner restoring daily outside the bench.
+printf 'daily\n' >"$FAKE_PHONE_DIR/mode"
+: >"$FAKE_PHONE_DIR/hard-freeze"
+sed -n '1p' "$tmp/queue" >"$tmp/frozen-queue"
+status=0
+"$tool" "$runner" "$tmp/frozen-queue" "$tmp/frozen" daily-k3 1 \
+  >"$tmp/out" 2>"$tmp/error" || status=$?
+[[ $status == 2 && ! -s $tmp/out &&
+   $(<"$tmp/frozen/item-freeze") == 'invalid-no-kernel-handover '* ]] ||
+  fail 'unresponsive bootloader did not leave an invalid pending item'
+printf 'daily\n' >"$FAKE_PHONE_DIR/mode"
+printf '9\n' >"$FAKE_PHONE_DIR/generation"
+before=$(rg -c '^fastboot boot ' "$FAKE_PHONE_DIR/calls")
+status=0
+"$tool" "$runner" "$tmp/frozen-queue" "$tmp/frozen" daily-k3 1 >"$tmp/out" || status=$?
+[[ $status == 1 && $(<"$tmp/out") == 'freeze invalid-no-kernel-handover' &&
+   $(rg -c '^fastboot boot ' "$FAKE_PHONE_DIR/calls") == "$before" ]] ||
+  fail 'resuming after hard freeze repeated or lost the invalid item'
+printf 'ok - fully frozen bootloader stops the queue until daily recovery\n'
