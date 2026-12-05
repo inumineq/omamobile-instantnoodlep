@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# shellcheck disable=SC2016 # Shell syntax in fixtures is literal input.
+set -euo pipefail
+export LC_ALL=C
+
+cd -- "$(dirname -- "$0")/.."
+queue=docs/agents/phone-queue
+lint=scripts/phone-queue-lint
+privacy=scripts/phone-queue-privacy
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir "$work/requests" "$work/results"
+cp -- "$queue"/requests/*.md "$work/requests/"
+"$lint"
+
+reject() {
+  local name=$1 reason=$2
+  shift 2
+  local output status=0
+  output=$("$@" 2>&1) || status=$?
+  if [[ $status != 1 || $output != *"$reason"* ]]; then
+    printf 'FAIL - %s (exit %s)\n%s\n' "$name" "$status" "$output" >&2
+    exit 1
+  fi
+  printf 'ok - rejected %s (%s)\n' "$name" "$reason"
+}
+
+request="$work/requests/2026-12-05-daily-suspend-baseline.md"
+original="$queue/requests/${request##*/}"
+mutate_command() {
+  replacement=$1 awk '
+    $0 == "adb shell \047uname -r\047" { print ENVIRON["replacement"]; next }
+    { print }
+  ' "$original" >"$request"
+}
+
+writers=(
+  'fastboot --slot b flash boot boot.img'
+  'fastboot -s X flash boot_b x.img'
+  'fastboot -w'
+  'fastboot format userdata'
+  'fastboot update x.zip'
+  'fastboot wipe-super super.img'
+  'fastboot delete-logical-partition system_b'
+  'dd if=x of=/dev/disk/by-partlabel/boot_b'
+  'instantnoodlep-slot-b-mark'
+  'blkdiscard /dev/sda17'
+  'mkfs.ext4 /dev/sda17'
+  'sgdisk -A 34:set:54 /dev/sde'
+  'tools/instantnoodlep-slot-b-mark'
+  'fastboot boot /tmp/image.img; fastboot -w'
+  'fastboot boot /tmp/$(id).img'
+  "ssh root@172.16.42.1 'uname -r; reboot'"
+  "adb shell 'test -r /sys/../dev/block'"
+  "adb shell 'uname -r' > /tmp/out"
+  'ssh -oProxyCommand=write root@172.16.42.1 uname -r'
+)
+for cmd in "${writers[@]}"; do
+  mutate_command "$cmd"
+  reject "$cmd" 'below computed command class' "$lint" "$work"
+done
+
+for section in Expect Stop Rollback; do
+  awk -v section="### $section" '
+    { print }
+    $0 == section { print "```sh\nfastboot flash boot_b x.img\n```" }
+  ' "$original" >"$request"
+  reject "write in $section fence" 'below computed command class' "$lint" "$work"
+  awk -v section="### $section" '
+    { print }
+    $0 == section { print "fastboot flash boot_b x.img" }
+  ' "$original" >"$request"
+  reject "bare write in $section" 'expected a section' "$lint" "$work"
+done
+sed 's/^```sh$/~~~sh/; s/^```$/~~~/' "$original" >"$request"
+reject 'tilde fence' 'expected a section' "$lint" "$work"
+sed '/^```/d; s/^adb/    adb/' "$original" >"$request"
+reject 'unfenced indented command' 'expected a section' "$lint" "$work"
+sed 's/^```sh$/    ```sh/' "$original" >"$request"
+reject 'indented fence' 'expected a section' "$lint" "$work"
+
+for words in 'GO GIVEN' 'owner approved' "owner's go" $'owner\342\200\231s go' 'go givet' 'godkendt' 'ejerens go'; do
+  sed "s/^# .*/# $words/" "$original" >"$request"
+  reject "approval wording: $words" 'approval wording belongs in results' "$lint" "$work"
+done
+sed '/^class:/a flash-gate: yes: ' "$original" >"$request"
+reject 'empty legacy flash gate' 'unexpected request field' "$lint" "$work"
+cp -- "$original" "$request"
+
+write="$work/requests/2026-12-05-dell-daily-promotion.md"
+write_original="$queue/requests/${write##*/}"
+sed '/^## Step b5/,$d' "$write_original" >"$write"
+reject 'boot_b flash without B5' 'requires a following B5 step' "$lint" "$work"
+sed '/^## Step b5/,$d; /^fastboot flash/a tools/instantnoodlep-slot-b-mark' "$write_original" >"$write"
+reject 'combined flash and B5' 'each writing command needs its own' "$lint" "$work"
+sed '/^ssh /c tools/instantnoodlep-slot-b-mark' "$write_original" >"$write"
+reject 'host helper substituted for B5' 'exact slot-B GPT transaction' "$lint" "$work"
+for marker in Commands Expect Stop Rollback; do
+  awk -v marker="$marker" '
+    /^## Step / { step++ }
+    step == 1 && $0 == "### " marker { drop = 1; next }
+    /^##/ { drop = 0 }
+    !drop
+  ' "$write_original" >"$write"
+  reason='unexpected section'
+  [[ $marker != Rollback ]] || reason='requires Commands, Expect, Stop and Rollback'
+  reject "write missing $marker" "$reason" "$lint" "$work"
+done
+sed '/^fastboot flash/d' "$write_original" >"$write"
+reject 'write step with empty command fence' 'empty command fence' "$lint" "$work"
+cp -- "$write_original" "$write"
+mkdir "$work/requests/duplicate"
+cp -- "$request" "$work/requests/duplicate/"
+reject 'duplicate request id' 'duplicate file id' "$lint" "$work"
+rm -r -- "$work/requests/duplicate"
+
+# Load the README examples verbatim into the fixture.
+awk -v root="$work" '
+  /^<!-- example: / { target = root "/" $3; next }
+  target && /^```markdown$/ { collecting = 1; next }
+  collecting && /^```$/ { close(target); target = ""; collecting = 0; count++; next }
+  collecting { print > target }
+  END { if (!count || collecting) exit 1 }
+' "$queue/README.md"
+"$lint" "$work"
+
+result="$work/results/2026-12-05-adsp-ram-baseline.run-1.md"
+cp -- "$result" "$work/result"
+sed 's/^outcome:.*/outcome: fail: bootloader-freeze/' "$work/result" >"$result"
+reject 'freeze submitted as a failure reason' 'invalid outcome or reason' "$lint" "$work"
+sed 's|^capture:.*|capture: captures/../public|' "$work/result" >"$result"
+reject 'capture path traversal' 'private path under captures/' "$lint" "$work"
+cp -- "$work/result" "$result"
+
+write_result="$work/results/2026-12-05-dell-daily-promotion.run-1.md"
+sed 's/^outcome:.*/outcome: pass/' "$work/result" >"$write_result"
+printf '%s\n' 'step-go: flash-boot-b 2026-12-05 "Run the flash now."' >>"$write_result"
+reject 'passing write without per-step B5 record' 'requires an owner record' "$lint" "$work"
+printf '%s\n' 'step-go: b5 2026-12-05 "Run the mark now."' >>"$write_result"
+"$lint" "$work"
+rm -- "$write_result"
+
+# Construct synthetic identifier-shaped values only in temporary files.
+for pattern in mac-colon mac-dash imei imei-spaced serial boot-serial ssid bssid email; do
+  case $pattern in
+    mac-colon) value=$(printf '%02x:%02x:%02x:%02x:%02x:%02x' 2 0 0 0 0 1) ;;
+    mac-dash) value=$(printf '%02x-%02x-%02x-%02x-%02x-%02x' 2 0 0 0 0 1) ;;
+    imei) value=$(printf '%015d' 0) ;;
+    imei-spaced) value=$(printf '%02d %06d %06d %01d' 0 0 0 0) ;;
+    serial) value='serialno=fixture' ;;
+    boot-serial) value='androidboot.serialno fixture' ;;
+    ssid) value='SSID: fixture' ;;
+    bssid) value='BSSID=fixture' ;;
+    email) value=$(printf '%s@%s' fixture example.invalid) ;;
+  esac
+  printf '> [I] %s\n' "$value" >>"$request"
+  reject "$pattern in request" 'phone-queue-privacy:' "$lint" "$work"
+  cp -- "$original" "$request"
+  printf '%s\n' "$value" >>"$result"
+  reject "$pattern in result" 'phone-queue-privacy:' "$privacy" "$result"
+  reject "lint privacy coverage for $pattern in result" 'phone-queue-privacy:' "$lint" "$work"
+  cp -- "$work/result" "$result"
+done
+
+printf '%s\n' 'ok - phone queue tests'

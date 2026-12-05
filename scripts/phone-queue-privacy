@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+export LC_ALL=C
+if (( $# == 0 )); then
+  root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+  shopt -s globstar nullglob dotglob
+  set -- "$root"/docs/agents/phone-queue/{requests,results}/**/*.md
+fi
+(( $# )) || exit 0
+
+# Print locations only. A rejection must not expose the matched identifier.
+awk '
+function report(kind) {
+    printf "phone-queue-privacy: %s:%d: %s\n", FILENAME, FNR, kind > "/dev/stderr"
+    failed = 1
+}
+{
+    line = tolower($0)
+    octet = "[0-9a-f][0-9a-f]"
+    colon = dash = octet
+    for (i = 1; i < 6; i++) {
+        colon = colon ":" octet
+        dash = dash "-" octet
+    }
+    if (line ~ colon || line ~ dash)
+        report("MAC address")
+
+    # Count digits rather than including spaces in the length. Require
+    # token boundaries so SHA-256 hashes can contain long numeric substrings.
+    rest = line
+    while (match(rest, /(^|[^[:alnum:]])[0-9]([0-9[:blank:]]*[0-9])?([^[:alnum:]]|$)/)) {
+        token = substr(rest, RSTART, RLENGTH)
+        gsub(/[^0-9]/, "", token)
+        if (length(token) >= 15) {
+            report("IMEI-like number")
+            break
+        }
+        end = RSTART + RLENGTH - 1
+        rest = substr(rest, end + (substr(rest, end, 1) ~ /[0-9]/))
+    }
+    if (line ~ /serialno[[:blank:]]*=|androidboot[.]serialno/)
+        report("serial identifier")
+    if (line ~ /(^|[^a-z0-9_])b?ssid[[:blank:]]*[:=]/ ||
+        line ~ /^[[:blank:]]*([-*>][[:blank:]]*)?b?ssid[[:blank:]]+/)
+        report("SSID line")
+    if (line ~ /[a-z0-9._%+-]+@[a-z0-9.-]+[.][a-z][a-z]+/)
+        report("email address")
+}
+END { exit failed }
+' "$@"
