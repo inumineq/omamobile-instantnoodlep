@@ -1,0 +1,300 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+tool=$repo/tools/instantnoodlep-drift
+fixture=$repo/tests/fixtures/drift
+package=omamobile-device-instantnoodlep
+package_dir=packages/$package
+revision=$(git -C "$repo" rev-parse --verify 'origin/main^{commit}')
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+run_report() {
+  local report=$1
+  shift
+  rm -f -- "$report.private"
+  "$tool" --private-report "$report.private" "$@" > "$report"
+}
+fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
+
+# Give the test tool a small, explicit public corpus and the real baseline.
+fixture_repo=$scratch/repo
+git init -q "$fixture_repo"
+mkdir -p "$fixture_repo/tools"
+cp -- "$tool" "$fixture_repo/tools/"
+cp -- "$fixture/public-paths.txt" "$fixture_repo/public-paths.txt"
+git -C "$repo" archive "$revision" "$package_dir" | tar -xf - -C "$fixture_repo"
+git -C "$fixture_repo" add .
+git -C "$fixture_repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm fixture
+revision=$(git -C "$fixture_repo" rev-parse HEAD)
+git -C "$fixture_repo" update-ref refs/remotes/origin/main "$revision"
+tool=$fixture_repo/tools/instantnoodlep-drift
+clean=$scratch/clean
+"$fixture_repo/$package_dir/install" "$clean"
+version_path=usr/share/omamobile/device-instantnoodlep/version
+commit_path=usr/share/omamobile/device-instantnoodlep/commit
+version=$(cd "$fixture_repo/$package_dir" && source ./PKGBUILD && printf '%s%s-%s' "${epoch:+$epoch:}" "$pkgver" "$pkgrel")
+db=var/lib/pacman/local/$package-$version
+mkdir -p "$clean/$db"
+printf '%%NAME%%\n%s\n\n%%VERSION%%\n%s\n\n' "$package" "$version" > "$clean/$db/desc"
+{
+  printf '%%FILES%%\n'
+  find "$clean/etc" "$clean/usr" \( -type f -o -type l \) -printf '%p\n' |
+    sed "s|^$clean/||" | sort
+  printf '\n'
+} > "$clean/$db/files"
+
+# Force the fixture and the baseline to have differing RTC stamps.
+sed -i -E 's/^(FLOOR=\$\{OMAMOBILE_RTC_OFFSET_FLOOR:-)[0-9]+\}$/\112345}/' \
+  "$clean/usr/bin/omamobile-rtc-offset"
+
+run_report "$scratch/clean-report" --root "$clean"
+grep -Fxq 'No drift' "$scratch/clean-report" || fail 'clean fixture reported drift'
+grep -Fxq 'Enabled link /usr/lib/systemd/system/multi-user.target.wants/omamobile-instantnoodlep-charger.service' "$scratch/clean-report" ||
+  fail 'expected system unit link in report'
+grep -Fxq 'Enabled link /usr/lib/systemd/user/graphical-session-pre.target.wants/omamobile-instantnoodlep-scaling.service' "$scratch/clean-report" ||
+  fail 'expected global user unit link in report'
+printf 'ok - clean payload, including masks and independently stamped RTC helper\n'
+
+drift=$scratch/drift
+cp -a -- "$clean" "$drift"
+rm -- "$drift/usr/lib/systemd/network/20-usb-gadget.network"
+printf '\n# Local edit\n' >> "$drift/usr/share/omamobile/device-ui.conf"
+printf '0.0.1\n' > "$drift/$version_path"
+printf '%%NAME%%\n%s\n\n%%VERSION%%\n0.0.1-1\n\n' "$package" > "$drift/$db/desc"
+mv -- "$drift/$db" "$drift/var/lib/pacman/local/$package-0.0.1-1"
+
+# Record the device-ui bytes from before the local edit, as pacman would.
+ui=usr/share/omamobile/device-ui.conf
+ui_hash=$(sha256sum < "$clean/$ui")
+{
+  printf '#mtree\n'
+  printf '/set type=file uid=%s gid=%s mode=644\n' "$(id -u)" "$(id -g)"
+  printf './%s sha256digest=%s\n' "$ui" "${ui_hash%% *}"
+} | gzip -c > "$drift/var/lib/pacman/local/$package-0.0.1-1/mtree"
+
+run_drift() {
+  local report=$1 root=$2 status=0
+  run_report "$report" --ref "$revision" --root "$root" || status=$?
+  [[ $status == 1 ]] || fail "expected drift exit status, got $status"
+}
+
+run_drift "$scratch/drift-report" "$drift"
+grep '^DRIFT ' "$scratch/drift-report" > "$scratch/actual"
+sed -e '/^#/d' -e "s/@VERSION@/$version/" "$fixture/payload-drift.expected" > "$scratch/expected"
+diff -u -- "$scratch/expected" "$scratch/actual"
+printf 'ok - exactly one missing file, one changed file and one older package version\n'
+
+older=$scratch/older
+cp -a -- "$drift" "$older"
+old_hash=$(sha256sum < "$older/$ui")
+printf './%s type=file mode=644 uid=%s gid=%s sha256digest=%s\n' \
+  "$ui" "$(id -u)" "$(id -g)" "${old_hash%% *}" > "$older/var/lib/pacman/local/$package-0.0.1-1/mtree"
+run_drift "$scratch/older-report" "$older"
+grep -Fxq "DRIFT changed /$ui (attribution: installed-package)" "$scratch/older-report"
+rm -- "$older/var/lib/pacman/local/$package-0.0.1-1/mtree"
+run_drift "$scratch/older-report" "$older"
+grep -Fxq "DRIFT changed /$ui (attribution: unknown)" "$scratch/older-report"
+printf 'ok - distinguish installed package bytes from local changes and unknown origin\n'
+
+extras=$scratch/extras
+cp -a -- "$clean" "$extras"
+mkdir -p "$extras/etc/systemd/system/default.target.wants"
+ln -s /usr/lib/systemd/system/omamobile-instantnoodlep-charger.service \
+  "$extras/etc/systemd/system/default.target.wants/charger.service"
+touch "$extras/usr/lib/systemd/network/unowned.conf"
+hand_paths=(
+  etc/omamobile-ufs-rw
+  usr/lib/modules/.omamobile-pinned
+  usr/lib/modules/fixture/extra/modules.dep
+  usr/lib/firmware/qca/htnv20.bin
+  etc/omamobile/firstboot.conf
+  etc/systemd/system/foo.service.d/override.conf
+  etc/udev/rules.d/99-hand.rules
+  etc/modprobe.d/hand.conf
+)
+for path in "${hand_paths[@]}"; do
+  mkdir -p "$extras/${path%/*}"
+  touch "$extras/$path"
+done
+mkdir -p "$extras/etc/ssl/certs" "$extras/usr/lib/modules/fixture" "$extras/usr/lib/udev"
+for hash in 01234567 89abcdef; do
+  ln -s ../../ca-certificates/extracted/cadir/GENERATED_CERT.pem "$extras/etc/ssl/certs/$hash.0"
+done
+touch "$extras/etc/ld.so.cache" "$extras/usr/lib/modules/fixture/modules.dep" \
+  "$extras/usr/lib/udev/hwdb.bin"
+mkdir -p "$extras/etc/systemd/system/getty.target.wants"
+ln -s /usr/lib/systemd/system/getty@.service "$extras/etc/systemd/system/getty.target.wants/getty@tty1.service"
+for unit in netctl wpa_supplicant nm-SSIDP; do
+  ln -s "/usr/lib/systemd/system/$unit@.service" \
+    "$extras/etc/systemd/system/default.target.wants/$unit@PRIVATE_NETWORK.service"
+done
+private_dirs=(
+  etc/NetworkManager/system-connections run/NetworkManager/system-connections
+  etc/wpa_supplicant etc/iwd var/lib/iwd etc/wireguard
+  etc/bluetooth var/lib/bluetooth etc/ssh etc/dropbear etc/netctl etc/connman
+  var/lib/connman var/lib/NetworkManager home root var/home
+)
+for path in "${private_dirs[@]}"; do
+  mkdir -p "$extras/$path"
+  touch "$extras/$path/PRIVATE_FIXTURE_NAME"
+done
+mkdir -p "$extras/var/lib/dbus"
+touch "$extras/etc/machine-id" "$extras/var/lib/dbus/machine-id"
+
+leak_paths=(
+  usr/lib/NetworkManager/system-connections/SSIDH.nmconnection
+  etc/NetworkManager/system-connections.bak/SSIDF.nmconnection
+  etc/NetworkManager/system-connections~/SSIDG.nmconnection
+  etc/netctl.bak/wlan0-SSIDJ
+  etc/wpa_supplicant.conf.d/SSIDI.conf
+  etc/bluetooth-backup/AA:BB:CC:DD:EE:05/info
+  etc/systemd/network/10-AA:BB:CC:DD:EE:03.link
+  etc/udev/rules.d/70-bt-AA:BB:CC:DD:EE:04.rules
+  etc/systemd/network/25-wlan-SSIDK.network
+  etc/NetworkManager/conf.d/PASSWORDLIKE
+)
+for path in "${leak_paths[@]}"; do
+  mkdir -p "$extras/${path%/*}"
+  touch "$extras/$path"
+done
+ln -s /usr/lib/systemd/system/netctl@.service \
+  "$extras/etc/systemd/system/default.target.wants/SSIDR.service"
+ln -s /etc/NetworkManager/system-connections/PRIVATE_FIXTURE_NAME \
+  "$extras/etc/SSIDV-direct-link"
+
+run_drift "$scratch/extras-report" "$extras"
+public=$scratch/extras-report
+private=$public.private
+[[ $(stat -c %a -- "$private") == 600 ]] || fail 'private report is not mode 600'
+for path in "${hand_paths[@]}" "${leak_paths[@]}"; do
+  grep -Fxq "DRIFT unowned /$path" "$private" || fail "missing private path $path"
+done
+for path in etc/omamobile-ufs-rw usr/lib/modules/.omamobile-pinned; do
+  grep -Fxq "DRIFT unowned /$path" "$public" || fail "missing public path $path"
+done
+grep -Fxq 'DRIFT unowned /etc/udev/rules.d (count: 2, names withheld in private report)' "$public"
+grep -Fxq 'DRIFT unowned generated SSL certificates (count: 2, names withheld in private report)' "$public"
+for label in 'machine ID' 'linker cache' 'depmod indexes' \
+  'vendor udev hardware database' 'standard systemd enablement links'; do
+  grep -Fxq "DRIFT unowned generated $label (count: 1, names withheld in private report)" "$public" ||
+    fail "missing generated aggregate for $label"
+done
+for unit in netctl wpa_supplicant; do
+  grep -Fxq "Enabled template $unit@.service (count: 1, names withheld in private report)" "$public"
+done
+for name in SSID{F,G,H,I,J,K,P,R,V} PASSWORDLIKE AA:BB:CC:DD:EE:0{3,4,5} PRIVATE_NETWORK PRIVATE_FIXTURE_NAME; do
+  if grep -Fq -- "$name" "$public"; then fail "unexpected public name $name"; fi
+  grep -Fq -- "$name" "$private" || fail "missing private name $name"
+done
+
+# Every printed absolute path must be in the staged payload or the known
+# tracked public paths exercised by this fixture.
+{
+  (cd "$clean" && find etc usr -printf '/%p\n')
+  sed -n '/^\//p' "$fixture/public-paths.txt"
+} | sort -u > "$scratch/allowed"
+grep -oE '(^| )/[^ ]+' "$public" | sed 's/^ //' | sort -u > "$scratch/printed"
+comm -23 "$scratch/printed" "$scratch/allowed" > "$scratch/unexpected"
+[[ ! -s $scratch/unexpected ]] || fail "unexpected public paths $(cat "$scratch/unexpected")"
+run_drift "$scratch/repeated-report" "$extras"
+cmp -s "$public" "$scratch/repeated-report" || fail 'public report changed between runs'
+cmp -s "$private" "$scratch/repeated-report.private" || fail 'private report changed between runs'
+printf 'ok - recursive inventory, public allowlist, private names and byte-identical repeat\n'
+
+home_only=$scratch/home-only
+cp -a -- "$clean" "$home_only"
+mkdir -p "$home_only/home/PRIVATE_HOME" "$home_only/root"
+touch "$home_only/home/PRIVATE_HOME/file" "$home_only/root/PRIVATE_ROOT"
+run_report "$scratch/home-report" --root "$home_only"
+grep -Fxq 'Home inventory (count: 2, names withheld in private report)' "$scratch/home-report"
+grep -Fxq 'No drift' "$scratch/home-report"
+grep -Fq 'PRIVATE_HOME' "$scratch/home-report.private"
+grep -Fq 'PRIVATE_ROOT' "$scratch/home-report.private"
+printf 'ok - home inventory leaves exit status clean\n'
+
+alias_root=$scratch/alias-root
+cp -a -- "$clean" "$alias_root"
+nm=$alias_root/etc/NetworkManager
+mv -- "$nm/conf.d" "$nm/system-connections"
+ln -s system-connections "$nm/conf.d"
+touch "$nm/system-connections/PRIVATE_ALIAS_NAME.conf"
+# Force a payload mismatch reached through the alias, in addition to the
+# unowned file in the canonical directory.
+printf '\n# Local edit\n' >> "$nm/system-connections/zz-omamobile-instantnoodlep-wifi-powersave.conf"
+run_drift "$scratch/alias-report" "$alias_root"
+grep -Fq 'DRIFT changed /etc/NetworkManager/conf.d/zz-omamobile-instantnoodlep-wifi-powersave.conf' "$scratch/alias-report.private"
+grep -Fq 'names withheld in private report' "$scratch/alias-report"
+if grep -Eq 'PRIVATE_ALIAS_NAME|zz-omamobile-instantnoodlep-wifi-powersave' "$scratch/alias-report"; then
+  fail 'sensitive filename visible through a directory alias'
+fi
+printf 'ok - symlinked payload directory uses the canonical privacy classification\n'
+
+if (( EUID != 0 )); then
+  blocked=usr/share/omamobile/instantnoodlep-scaling
+  chmod 000 "$extras/$blocked"
+  status=0
+  run_report "$scratch/blocked-report" --ref "$revision" --root "$extras" || status=$?
+  chmod 755 "$extras/$blocked"
+  [[ $status == 1 ]] || fail "expected unreadable-directory drift, got $status"
+  grep -Fxq "DRIFT unreadable /$blocked" "$scratch/blocked-report"
+  if grep -Fq "DRIFT missing /$blocked/" "$scratch/blocked-report"; then
+    fail 'inaccessible payload reported as missing'
+  fi
+  printf 'ok - unreadable payload directory is not reported missing\n'
+fi
+
+if [[ ! -e $clean/$commit_path ]]; then
+  grep -Fxq 'Installed package commit unavailable' "$scratch/clean-report"
+  printf '%s\n' "$revision" > "$clean/$commit_path"
+  run_report "$scratch/commit-report" --ref "$revision" --root "$clean"
+  grep -Fxq "Installed package commit $revision" "$scratch/commit-report"
+  printf '%040d\n' 0 > "$clean/$commit_path"
+  run_drift "$scratch/commit-report" "$clean"
+  grep -Fxq "DRIFT package-commit expected $revision found $(printf '%040d' 0)" "$scratch/commit-report"
+  printf 'ok - absent, matching and differing build provenance\n'
+fi
+
+status=0
+TMPDIR=$clean "$tool" --private-report "$scratch/bad-scratch.private" --ref "$revision" --root "$clean" > /dev/null 2>&1 || status=$?
+[[ $status == 2 ]] || fail "expected scratch-inside-target error, got $status"
+printf 'ok - scratch directory cannot be created inside the offline target\n'
+
+status=0
+unignored=$repo/drift-private-report-fixture-$$
+"$tool" --private-report "$unignored" --root "$clean" > "$scratch/refused" 2> "$scratch/error" || status=$?
+[[ $status == 2 && ! -e $unignored && ! -s $scratch/refused ]] || fail 'unignored report path accepted'
+grep -Fq 'worktree must be ignored' "$scratch/error"
+mkdir -p "$fixture_repo/captures"
+printf '/captures/\n' > "$fixture_repo/.git/info/exclude"
+ignored=$fixture_repo/captures/private
+"$tool" --private-report "$ignored" --root "$home_only" > "$scratch/ignored"
+[[ $(stat -c %a -- "$ignored") == 600 ]] || fail 'ignored worktree report was not created securely'
+status=0
+"$tool" --private-report "$ignored" --root "$home_only" > "$scratch/overwrite" 2> "$scratch/error" || status=$?
+[[ $status == 2 && ! -s $scratch/overwrite ]] || fail 'existing private report accepted'
+grep -Fq 'PRIVATE_HOME' "$ignored"
+printf 'ok - ignored worktree paths accepted and unignored or existing paths refused\n'
+
+mkdir -p "$scratch/bin"
+{
+  printf '%s\n' '#!/usr/bin/env bash'
+  printf '%s\n' 'if [[ -n ${DRIFT_FIXTURE_SSH_ROOT:-} ]]; then exec bash -s -- "$DRIFT_FIXTURE_SSH_ROOT"; fi'
+  printf '%s\n' 'printf "%s\n" "PPRIVATE_CUT_OUTPUT"' 'exit "$DRIFT_FIXTURE_SSH_STATUS"'
+} > "$scratch/bin/ssh"
+chmod +x "$scratch/bin/ssh"
+status=0
+PATH="$scratch/bin:$PATH" DRIFT_FIXTURE_SSH_ROOT=$extras \
+  run_report "$scratch/ssh-report" --ssh fixture || status=$?
+[[ $status == 1 ]] || fail "expected SSH drift exit status, got $status"
+cmp -- "$public" "$scratch/ssh-report"
+cmp -- "$private" "$scratch/ssh-report.private"
+for ssh_status in 0 255; do
+  status=0
+  PATH="$scratch/bin:$PATH" DRIFT_FIXTURE_SSH_STATUS=$ssh_status \
+    "$tool" --private-report "$scratch/cut.private" --ssh fixture > "$scratch/cut" 2> "$scratch/error" || status=$?
+  [[ $status == 2 && ! -e $scratch/cut.private && ! -s $scratch/cut ]] ||
+    fail "partial SSH report published on transport status $ssh_status"
+done
+printf 'ok - SSH reports match offline reports and incomplete SSH runs publish neither\n'

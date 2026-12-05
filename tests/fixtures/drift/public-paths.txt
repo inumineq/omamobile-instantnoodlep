@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+/etc/omamobile-ufs-rw
+/usr/lib/modules/.omamobile-pinned
+/etc/udev/rules.d
+/etc/systemd/network
+/etc/NetworkManager/system-connections
+netctl@.service
+wpa_supplicant@.service

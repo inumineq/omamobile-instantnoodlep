@@ -96,3 +96,30 @@ If ABL ever falls back to slot A anyway (stock recovery shows up): do not
 choose anything in recovery; follow the DTBO-PLAN §6 recovery (Advanced,
 Reboot to fastboot, `fastboot --set-active=b`, then F5) as an owner-gated
 sequence.
+
+## Read-only installation drift report
+
+[V] The drift tool compares the device package with a staged Git baseline.
+Run it from the repository root with an existing SSH host alias for the
+phone and a new filename under the ignored `captures/` directory. The SSH
+account needs read access to the package database and files being inspected.
+
+```bash
+git fetch origin
+mkdir -p captures
+tools/instantnoodlep-drift --ssh PHONE_ALIAS \
+  --private-report captures/instantnoodlep-drift-YYYY-MM-DD.txt
+```
+
+[V] Stdout is the public summary. It names only paths and units from the
+baseline package or committed repository files. Other names appear in the
+mode-600 private report, including unowned files under `/etc` and
+`/usr/lib`. Keep that file in `captures/` or outside any Git worktree. The
+tool requires a new file and refuses unignored paths in a worktree.
+
+[V] Expect exit 0 for a clean comparison or 1 for drift. Home inventory
+counts leave the exit status unchanged. Exit 2 means the inspection or
+report publication failed. Stop and resolve the error before using the
+results. An offline inspection accepts `--root DIR` in place of `--ssh` and
+requires a report destination outside that root. The inspection is read-only
+on the target, so no target rollback is needed.
