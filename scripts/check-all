@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Usage: scripts/check-all [commit-range]
+set -euo pipefail
+
+if (( $# > 1 )); then
+  printf 'Usage: %s [commit-range]\n' "$0" >&2
+  exit 2
+fi
+cd -- "${BASH_SOURCE[0]%/*}/.."
+export LC_ALL=C
+
+missing=()
+for tool in shellcheck git python3 "${CC:-cc}" "${CC:-clang}" ld.lld makepkg repo-add repo-remove bsdtar gpg \
+  cpio gzip ssh-keygen dtc fdtget fdtput patch diff cmp; do
+  command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+done
+if (( ${#missing[@]} )); then
+  printf 'FAIL: missing required tool: %s\n' "${missing[@]}" >&2
+  printf 'See docs/BUILD-DEPS.md for the host test dependencies.\n' >&2
+  exit 2
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+results=()
+failed=0
+run_check() {
+  local name=$1 status=0 result
+  shift
+  printf '\n== %s ==\n' "$name"
+  "$@" >"$work/output" 2>&1 || status=$?
+  cat "$work/output"
+  if (( status == 0 )); then
+    result=PASS
+  elif (( status == 77 )) && [[ $name == tests/instantnoodlep-*-qemu ]] &&
+    grep -Eq '^SKIP - (missing host tools:|qemu-system-x86_64 is not installed|run as root|root is required|set QEMU_KERNEL|QEMU kernel needs)' "$work/output"; then
+    result=SKIP
+  else
+    result="FAIL ($status)"
+    failed=1
+  fi
+  results+=("$(printf '%-56s %s' "$name" "$result")")
+}
+
+# shellcheck disable=SC2329 # Invoked via run_check.
+check_sahara() {
+  local patches=("$PWD"/patches/instantnoodlep/kernel-modem/0002-*.patch)
+  mkdir -- "$work/kernel" &&
+    (cd -- "$work/kernel" && git apply --include=drivers/bus/mhi/host/sahara.c "${patches[@]}") &&
+    tests/modem-sahara/check "$work/kernel"
+}
+
+# shellcheck disable=SC2329 # Invoked via run_check.
+check_emails() {
+  local range=$1
+  git rev-list --max-count=1 "$range" >/dev/null &&
+    scripts/check-commit-emails "$range"
+}
+
+shopt -s globstar nullglob
+for test in tests/** packages/*/test/all; do
+  [[ -f $test && -x $test ]] || continue
+  case $test in
+    tests/modem-sahara/check) run_check "$test" check_sahara ;;
+    *) run_check "$test" "$test" ;;
+  esac
+done
+run_check scripts/check-commit-emails check_emails "${1:-origin/main..HEAD}"
+run_check 'scripts/trail-lite lint' scripts/trail-lite lint
+
+printf '\n%-56s %s\n' 'CHECK' 'RESULT'
+printf '%s\n' "${results[@]}"
+exit "$failed"
