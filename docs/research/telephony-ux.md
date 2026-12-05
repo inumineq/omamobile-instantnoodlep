@@ -47,10 +47,10 @@ MMS client needs on this port is in §6. Recommendations in §7.
 | `omamessages` | `packages/omamessages/PKGBUILD:16-17` (repo `derekross/omamessages`) | 0.2.2-1 | SMS conversations, search, drafts, delivery reports, blocking, `sms:`/`smsto:`/`mms:`/`mmsto:` handlers. MMS: schema + disabled attach button only [V: docs/TELEPHONY-APPS-PLAN.md:601] | Through `omatel-agent` [V: PKGBUILD] |
 | Shell call card `omamobile.call` | `packages/omamobile-shell/plugins/omamobile.call/{manifest.json,Call.qml,CallCard.qml,CallModel.js,HeadsUp.qml,EmergencyInfo.qml}`; watcher `packages/omamobile-shell/bin/omamobile-call-watch`; lock rule `packages/omamobile-shell/hypr/phone.lua:174` | shell 0.2.169 at c6d2172; **already in our baseline 0.2.133** [V: tree at our pinned upstream `c462357` contains all 8 plugin files, both watchers and `hypr/phone.lua`] | Ringing call fills the screen **over the lock** (`above_lock = 2` layer rule): swipe up to answer, swipe down to decline, "Reply" sends a canned SMS. Heads-up card when unlocked. In-call controls (time, mute, speaker, end) fold to a strip over the lock. Watcher owns `org.omamobile.CallCard`, lights the screen on ring, holds a logind block-mode sleep inhibitor while a call rings/runs [V: bin/omamobile-call-watch:1-40 docstring; plugins/README.md §omamobile.call:1083-1095] | Reads the agent's `org.omamobile.Phone1` as JSON lines on stdout; QML actions go back over the same interface |
 | Emergency-call button | `packages/omamobile-omarchy/patches/0014-lock-emergency-call-button-for-touch-devices.patch` + `plugins/omamobile.call/EmergencyInfo.qml:6-9,56,69` | in the Omarchy patch series | "Emergency call" button on the lock screen's keypad page opens `EmergencyInfo.qml`, which today shows only the warning "Emergency calls don't work yet" — never a dialpad, until §3.3's carrier test passes [V: EmergencyInfo.qml comment and text; docs/TELEPHONY-APPS-PLAN.md:373-376 §7.3] | Would place the call through MM `Voice.CreateCall`; today nothing reaches the modem (agent refuses emergency numbers) [V: packages/omatel/README.md "Emergency calls are not supported"] |
-| Notifications with reply | Omarchy patch `packages/omamobile-omarchy/patches/0015-notifications-inline-reply.patch`; daemon is Quickshell's NotificationServer (`org.freedesktop.Notifications`) | — | Toast + shade with a reply field; `omamessages` sends `inline-reply` action and listens for `NotificationReplied`; one notification per conversation, category `im.received`; lock screen shows "New message" only by default | n/a (session bus) [V: docs/TELEPHONY-APPS-PLAN.md:363-372 §7.2; our docs/research/notifications-path-audit.md §5-6] |
-| Status bar / quick settings | `packages/omamobile-shell/plugins/omamobile.bar/CellularPanel.qml`, call chip; `bin/omamobile-cell-watch`, `bin/omamobile-call-watch --observe`; page `plugins/omamobile.mobilenetwork` | — | Signal bars, network type, "No SIM"/"SIM locked"/"Emergency calls only", call chip during a call, Mobile data tile, Mobile network page (carrier, APN, roaming, SIM PIN) | Read MM properties through the JSON-lines watchers so QML stays D-Bus-free [V: plugins/README.md:69,121-122,26] |
+| Notifications with reply | Omarchy patch `packages/omamobile-omarchy/patches/0015-notifications-inline-reply.patch`; daemon is Quickshell's NotificationServer (`org.freedesktop.Notifications`) | — | Toast + shade with a reply field. Inline reply is implemented by **`omatel-agent`** (the `omatel-notify` crate sends the `inline-reply` action and handles the `NotificationReplied` signal in v0.2.4), not by `omamessages` — the older design text attributes it to `omamessages` [V: derekross/omatel v0.2.4 crates/omatel-notify/src/lib.rs:3-8,54 and apps/omatel-agent/src/sms.rs:174-177; design text: U@c6d2172 docs/TELEPHONY-APPS-PLAN.md:367 §7.2]. One notification per conversation, category `im.received`; lock screen shows "New message" only by default [V: §7.2; our docs/research/notifications-path-audit.md §5-6] | n/a (session bus) |
+| Status bar / quick settings | `packages/omamobile-shell/plugins/omamobile.bar/CellularPanel.qml`, call chip; `bin/omamobile-cell-watch`, `bin/omamobile-call-watch --observe`; page `plugins/omamobile.mobilenetwork` | — | Signal bars, network type, "No SIM"/"SIM locked"/"Emergency calls only", call chip during a call, Mobile data tile, Mobile network page (carrier, APN, roaming, SIM PIN) | The QML stays D-Bus-free: the watcher helpers open MM and print JSON lines — `omamobile-cell-watch` and `omamobile-mobile-network` read `org.freedesktop.ModemManager1` on the **system bus** directly [V: U@c6d2172 bin/omamobile-cell-watch:4-8,99; bin/omamobile-mobile-network:155-159]; `omamobile-call-watch` reads the agent's `org.omamobile.Phone1` on the session bus [V: bin/omamobile-call-watch:37-38] [V: plugins/README.md:69,121-122,26] |
 | Call audio routing | `packages/omamobile-audio/ucm2/Google/cheetah/VoiceCall.conf` (the "Voice Call" UCM verb, ranked below HiFi so never default), `ucm2/conf.d/aoc-snd-card/*`, `wireplumber/54-omamobile-no-voice-call-restore.conf`, `polkit/50-omamobile-earpiece.rules`, `systemd/omamobile-earpiece@.service`; routing client **callaudiod** (`optdepends` of `omatel-agent`: "call audio routing (speaker, mute), with call audio (T4)") | audio pkg 0.5.x at c6d2172 | See §3 | callaudiod switches the card to the "Voice Call" profile over the PulseAudio API; the agent exposes `Route`/`Muted`/`AudioRouting` to the shell card [V: packages/omatel/PKGBUILD:33; bin/omamobile-call-watch:14-19] |
-| Modem API layer | our port: **real ModemManager 1.24.2** on Arch Linux ARM [V: device/instantnoodlep/MODEM-M5-DELTA.md:176-177; GNSS-M5-PLAN.md:77-84]. Upstream's alternative: `packages/omamobile-mmd/` (bridge owning `org.freedesktop.ModemManager1`, `conflicts=(modemmanager)`, with `dbus/org.freedesktop.ModemManager1.conf` and `polkit/org.freedesktop.ModemManager1.policy` mirroring MM's polkit build: read open to all, methods polkit-checked, `Device.Control`/`Messaging`/`Voice` `allow_active=yes`) [V: U@c6d2172 dbus conf comment, polkit policy:28,37,46]. Upstream's real-MM device pattern: `device/dodge/modem/` (ModemManager drop-in, udev rules, NM cellular profile `omamobile-cellular.nmconnection`, EFS handling) | MM 1.24.2 / libqmi 1.38.0 | ModemManager owns the modem; everything above is an MM client | QMI over QRTR on SDX55 via MHI [V: MODEM-M5-PLAN.md:69, table row "ModemManager + SIM"] |
+| Modem API layer | our port (planned): **real ModemManager** on Arch Linux ARM — the preferred stack [V: GNSS-M5-PLAN.md:76-77]; the ALARM repo currently lists `modemmanager` 1.24.2-1 for aarch64 [V: device/instantnoodlep/gnss-userspace/README.md:55-57, archlinuxarm.org package page]. What our image actually stages, and with which build options (polkit mode, qcom-soc plugin), is [I] until MODEM-M5 gate B [V: MODEM-M5-DELTA.md:167,334]. Upstream's alternative: `packages/omamobile-mmd/` (bridge owning `org.freedesktop.ModemManager1`, `conflicts=(modemmanager)`, with `dbus/org.freedesktop.ModemManager1.conf` and `polkit/org.freedesktop.ModemManager1.policy` mirroring MM's polkit build: read open to all, methods polkit-checked, `Device.Control`/`Messaging`/`Voice` `allow_active=yes`) [V: U@c6d2172 dbus conf comment, polkit policy:28,37,46]. Upstream's real-MM device pattern: `device/dodge/modem/` (ModemManager drop-in, udev rules, NM cellular profile `omamobile-cellular.nmconnection`, EFS handling) | MM 1.24.2 / libqmi 1.38.0 (repo metadata [V: gnss-userspace/README.md:55-56]) | ModemManager owns the modem; the MM clients above are `omatel-agent` and the shell's watcher helpers — the GTK apps are not | QMI over QRTR on SDX55 via MHI [V: MODEM-M5-PLAN.md:69, table row "ModemManager + SIM"] |
 | Architecture doc | `docs/TELEPHONY-APPS-PLAN.md` (720 lines: stack §1, call audio §2, emergency §3, shell §7, apps §9, phases §10) plus `device/tegu/TELEPHONY-PLAN.md`, `device/tegu/CALL-AUDIO-WINDOW.md`, `device/cheetah/MODEM-PLAN.md`, `device/cheetah/IMS-SHANNON.md` | — | The design reference for all of the above | — |
 
 `omamobile-apps` depends on `omaphone` and `omamessages` since 0.2.1, so every
@@ -62,22 +62,32 @@ packages/omamessages/README.md, docs/TELEPHONY-APPS-PLAN.md status 2026-11-02].
 - The modem is exposed exactly as stock MM 1.24: `org.freedesktop.ModemManager1`
   on the system bus, one modem object, `Modem.Voice`/`Call` for calls,
   `Modem.Messaging`/`Sms` for SMS, `Bearer` for data [V: U@c6d2172
-  docs/TELEPHONY-APPS-PLAN.md:102-124 §1.4 API table]. Our port uses the real
-  daemon, so we get this from the ALARM `modemmanager` 1.24.2 package instead
-  of `omamobile-mmd` [V: MODEM-M5-DELTA.md:176-177].
-- `omatel-agent` is the only component that opens MM: zbus proxies for the
-  MM 1.24 API in the `omatel-mm` crate [V: docs/TELEPHONY-APPS-PLAN.md:602].
-  Apps and shell never touch MM directly; they talk to the agent's session-bus
-  names [V: :606 "One agent, not two app services"].
-- Permissions: with real MM, the ALARM package ships MM's own D-Bus policy
-  (read open, method calls polkit-checked) and polkit actions
-  `org.freedesktop.ModemManager1.{Control,Device.Control,Contacts,Messaging,Voice,...}`
-  with `allow_active=yes` for the active local session on device control,
-  messaging and voice [V: U@c6d2172 packages/omamobile-mmd/polkit policy
-  mirrors MM's `-Dpolkit=permissive` defaults: lines 19,28,37,46 — the same
-  action IDs real MM checks]. [I] Verify on the phone that the active session
-  user may call `Voice.CreateCall` and `Messaging.Create` without a prompt
-  (`busctl`/`mmcli` as the user at gate R3/R7).
+  docs/TELEPHONY-APPS-PLAN.md:102-124 §1.4 API table]. Our port plans the real
+  daemon instead of `omamobile-mmd` [V: GNSS-M5-PLAN.md:76-77]; the ALARM repo
+  lists `modemmanager` 1.24.2-1 for aarch64 [V: gnss-userspace/README.md:55-57],
+  but the staged/installed package and its build options are [I] until gate B
+  [V: MODEM-M5-DELTA.md:167,334].
+- `omatel-agent` opens MM through zbus proxies for the MM 1.24 API in the
+  `omatel-mm` crate [V: docs/TELEPHONY-APPS-PLAN.md:602], and the GTK apps never
+  touch MM — they talk to the agent's session-bus names [V: :606 "One agent, not
+  two app services"]. The shell is different: its watcher helpers
+  `omamobile-cell-watch` and `omamobile-mobile-network` open MM's **system bus**
+  directly and print JSON lines for the QML [V: U@c6d2172
+  bin/omamobile-cell-watch:4-8,99; bin/omamobile-mobile-network:155-159], while
+  `omamobile-call-watch` reads the agent's `org.omamobile.Phone1` on the session
+  bus [V: bin/omamobile-call-watch:37-38]. Integration boundary: apps → agent
+  (session bus); shell watchers → MM (system bus) or agent; QML → JSON lines.
+- Permissions: the `omamobile-mmd` bridge's policy mirrors MM's
+  `-Dpolkit=permissive` build defaults — read open to all, method calls
+  polkit-checked, `Device.Control`/`Messaging`/`Voice` `allow_active=yes`
+  [V: U@c6d2172 packages/omamobile-mmd/polkit policy:19,28,37,46 — the same
+  action IDs real MM checks]. That is what the **bridge** ships; it does not
+  establish what the ALARM aarch64 `modemmanager` package ships. Which D-Bus
+  policy, polkit actions and `allow_active` values our staged MM build has is
+  [I] until gate B [V: MODEM-M5-DELTA.md:167,334]. Likewise [I] verify on the
+  phone that the active session user may call `Voice.CreateCall` and
+  `Messaging.Create` without a prompt (`busctl`/`mmcli` as the user at gate
+  R3/R7).
 - Ringing/vibration: feedbackd + `sound-theme-freedesktop` (sound
   `phone-incoming-call`) plus the device package's udev rule for the vibration
   motor [V: U@c6d2172 packages/omatel/PKGBUILD:24-29]. From 0.2.2 the agent
@@ -102,9 +112,12 @@ packages/omamessages/README.md, docs/TELEPHONY-APPS-PLAN.md status 2026-11-02].
   the PulseAudio API; `omatel-agent` lists it as optdepend [V: packages/omatel/
   PKGBUILD optdepends; §2.3]. The agent's `Route` property (earpiece/speaker)
   is what the shell card's speaker toggle sets [V: bin/omamobile-call-watch:18-19].
-- **For instantnoodlep there is no AoC**: voice comes to the AP over the ADSP
-  voice path, so the port must provide its own UCM2 profile and routes for the
-  WCD938x + TFA987x card, a "Voice Call" verb, the no-restore WirePlumber rule,
+- **For instantnoodlep there is no AoC**; the port plan assumes voice reaches
+  the AP over the **ADSP voice path** (QRTR service routing + the AUDIO-M5
+  ADSP/remoteproc/PDM stack, UCM routes, PipeWire) — an unverified port
+  requirement [I-M5-9: MODEM-M5-PLAN.md:99,125,204], so the port must provide
+  its own UCM2 profile and routes for the WCD938x + TFA987x card, a "Voice
+  Call" verb, the no-restore WirePlumber rule,
   and callaudiod (or a small same-surface service) as the routing client.
   `AUDIO-M5-PLAN.md` already plans shipping `ucm2/OnePlus/instantnoodlep*.conf`
   in the device package over alsa-ucm-conf [V: AUDIO-M5-PLAN.md:174-175, O6];
@@ -113,16 +126,22 @@ packages/omamessages/README.md, docs/TELEPHONY-APPS-PLAN.md status 2026-11-02].
 
 ## 4. What this port must provide (checklist)
 
-1. **Modem API**: real ModemManager 1.24.2 with QMI-over-QRTR on the SDX55
-   (chosen [V: MODEM-M5-DELTA.md:176-177]); udev rules scoped to the actual
+1. **Modem API**: real ModemManager with QMI-over-QRTR on the SDX55 (planned
+   stack [V: GNSS-M5-PLAN.md:76-77]; the ALARM repo lists `modemmanager` 1.24.2-1
+   for aarch64 [V: gnss-userspace/README.md:55-57]; the staged/installed build
+   is [I] until gate B [V: MODEM-M5-DELTA.md:167,334]); udev rules scoped to the actual
    PCI ancestry and a MM drop-in conf, following the `device/dodge/modem/`
    pattern (`78-omamobile-mm-fake-net.rules`, `ModemManager-omamobile.conf`)
    [V: U@c6d2172 device/dodge/modem/README.md; MODEM-M5-DELTA.md udev row];
    QRTR/RFS services before MM; modem capabilities needed: `Modem.Voice`
-   (QMI voice), WMS for SMS, a data bearer on `mhi_hwip0`, IMS registration for
-   VoLTE [V: MODEM-M5-PLAN.md table rows "SMS/data", "Calls and audio routing"].
-2. **Permissions**: MM's D-Bus policy + polkit policy from the ALARM package;
-   confirm active-session `allow_active` for voice/messaging (§2 above).
+   (QMI voice), WMS for SMS, a data bearer on `mhi_hwip0`, IMS for VoLTE —
+   noting MM 1.24.2's D-Bus exposes no IMS property, so VoLTE evidence must
+   come from the modem side, not `Modem.Voice` (§5) [V: MODEM-M5-PLAN.md table
+   rows "SMS/data", "Calls and audio routing"; ModemManager 1.24.2
+   introspection].
+2. **Permissions**: whatever D-Bus/polkit policy the staged MM package ships
+   (unknown until gate B, §2 above); confirm active-session `allow_active` for
+   voice/messaging.
 3. **Packages**: `omatel-agent`, `omaphone`, `omamessages` built for aarch64
    from the pinned upstream PKGBUILDs (cargo offline build; record author,
    source URL, tag and licence per AGENTS.md rule 6 — the PKGBUILD headers
@@ -135,18 +154,21 @@ packages/omamessages/README.md, docs/TELEPHONY-APPS-PLAN.md status 2026-11-02].
    `hypr/phone.lua` [V: tree at `c462357`]; make sure the plugin is linked and
    enabled (upstream `omamobile-setup-user.service`, shell 0.2.15+) [V:
    docs/TELEPHONY-APPS-PLAN.md §10.1b "0.2.15 on the phone"]. Verify our
-   Omarchy build carries patches 0014 (lock emergency button) and 0015
-   (inline reply); the notification audit found 0015/0017/0019/0020 on the
-   phone [V: docs/research/notifications-path-audit.md §5], 0014 is [I].
+   Omarchy build carries `0014-lock-emergency-call-button-for-touch-devices.patch`
+   (lock emergency button) and `0015-notifications-inline-reply.patch`
+   (inline reply) [V: U@c6d2172 patches dir listing]; the phone's installed
+   shell package carries 0015/0017/0019/0020 [V:
+   docs/research/notifications-path-audit.md §0,§5], 0014 is [I].
 5. **Notifications**: Quickshell NotificationServer + patch 0015 — already
    audited, consume `docs/research/notifications-path-audit.md` instead of
    re-surveying [V: #156 scope note].
 6. **Ring/vibrate**: `feedbackd`, `sound-theme-freedesktop`, device-package
    udev rule for the haptics-as-vibrator [V: packages/omatel/PKGBUILD depends].
 7. **Audio**: `ucm2/OnePlus/instantnoodlep*` UCM2 profile + "Voice Call" verb,
-   WirePlumber no-voice-call-restore rule, `callaudiod` (in Arch extra, so in
-   ALARM's aarch64 extra [V: archlinux.org/packages/extra/x86_64/callaudiod/;
-   ALARM mirror is [I]]) — under AUDIO-M5-PLAN O6 and the R7 gate.
+   WirePlumber no-voice-call-restore rule, `callaudiod` (in Arch extra for
+   x86_64 [V: archlinux.org/packages/extra/x86_64/callaudiod/]; whether ALARM's
+   aarch64 repos carry it is [I] — check the ALARM package search at gate B)
+   — under AUDIO-M5-PLAN O6 and the R7 gate.
 8. **Storage**: SQLite DBs under `~/.local/share/omatel/`, settings in
    `~/.config/omatel/settings.toml` [V: docs/TELEPHONY-APPS-PLAN.md:607].
 
@@ -162,17 +184,30 @@ packages/omamessages/README.md, docs/TELEPHONY-APPS-PLAN.md status 2026-11-02].
   EmergencyInfo.qml; docs/TELEPHONY-APPS-PLAN.md:232-268 §3]. The bridge
   exports `Sim.EmergencyNumbers` (112, 911, SIM/network lists) [V: §1.4 Sim
   row]; real MM exposes the same property.
-- **VoLTE**: works where the network and modem allow it — proven on cheetah
-  with a Verizon-network SIM (VoLTE calls both ways, SMS over IMS, 2026-11-03)
-  [V: U@c6d2172 docs/DEVICES.md matrix, docs/ROADMAP.md Calls row]; raven's
-  network refuses the IMS bearer, so no VoLTE there [V: device/raven/
-  MODEM-PLAN.md "no VoLTE"]. On our SDX55 with real MM, VoLTE = the modem's
-  IMS registration surfaced through `Modem.Voice`; R7 records IMS vs fallback
-  [V: MODEM-M5-PLAN.md:189]. Carrier-dependent [I].
-- **Dual SIM**: the bridge exports `SimSlots`/`PrimarySimSlot` [V:
-  packages/omamobile-mmd/lib/mm_api.py]; a repo-wide code search finds no
-  dual-SIM work or testing [V: `gh search code` "dual SIM" in derekross/
-  omamobile: no hits]. instantnoodlep is single-SIM [I], so not a blocker.
+- **VoLTE**: works where the network and modem allow it — proven upstream on
+  cheetah with a Verizon-network SIM (VoLTE calls both ways, SMS over IMS,
+  2026-11-03) [V: U@c6d2172 docs/DEVICES.md matrix, docs/ROADMAP.md Calls row];
+  raven's network refuses the IMS bearer, so no VoLTE there [V: device/raven/
+  MODEM-PLAN.md "no VoLTE"]. **ModemManager 1.24.2 cannot show IMS registration
+  over D-Bus**: the `Modem.Voice` interface exposes only the `Calls` and
+  `EmergencyOnly` properties, and no interface in MM 1.24.2's introspection
+  mentions IMS at all [V: ModemManager 1.24.2
+  introspection/org.freedesktop.ModemManager1.Modem.Voice.xml:202,214; no "IMS"
+  in introspection/all.xml]. So a later R7 tester cannot use `Modem.Voice` alone
+  to prove VoLTE or distinguish CS fallback: R7's "record IMS or fallback status"
+  [V: MODEM-M5-PLAN.md:189] needs separate modem-side evidence outside MM's
+  D-Bus (e.g. `qmicli` QMI NAS/IMS queries against the modem). On this port
+  VoLTE is [I-M5-9: MODEM-M5-PLAN.md:204] — carrier- and modem-dependent,
+  untested.
+- **Dual SIM**: upstream *does* have dual-SIM work and testing — raven
+  (Exynos gs101, SIT stack) ran both SIMs (tray + eSIM) registered at once,
+  with the shell's SIMs page picking the data/calls/texts SIM, done 2026-10-20
+  [V: U@c6d2172 device/raven/MODEM-PLAN.md:17-19,39-42,57 row 2,600-602]; the
+  `omamobile-mmd` bridge also exports `SimSlots`/`PrimarySimSlot` and
+  `SetPrimarySimSlot` [V: U@c6d2172 packages/omamobile-mmd/lib/mm_api.py:101,150,154].
+  That is the Raven/SIT configuration, not this port's: instantnoodlep is
+  assumed single-SIM [I], and dual-SIM behavior of the SDX55/IN2023 over real
+  MM is untested — not a blocker unless the owner wants dual SIM.
 - **Call audio beyond the earpiece**: speakerphone and Bluetooth HFP are open
   upstream (T4) [V: docs/ROADMAP.md Calls row "speakerphone and Bluetooth call
   audio are open"]. RCS is a non-goal [V: §4; §10.1a Q11 at :564].
@@ -205,10 +240,12 @@ ModemManager has **no MMS interface**; MMS rides on SMS + a data bearer
 5. **The MMS stack**: `mmsd-tng` (GPL-2.0), which serves `org.ofono.mms` on
    the session bus; clients are Chatty today and `omamessages` once its
    attach button is enabled upstream [V: §1.7 storage row; §10.1b].
-   Packaging: mmsd-tng is **AUR-only** (`mmsd-tng-git`, `arch=('x86_64'
-   'armv7h' 'aarch64')`, provides `mmsd-tng`) — not in Arch extra/ALARM repos,
-   so this port needs its own PKGBUILD like the omatel packages [V:
-   aur.archlinux.org PKGBUILD for mmsd-tng-git].
+   Packaging: mmsd-tng is available from the AUR as `mmsd-tng-git`
+   (`arch=('x86_64' 'armv7h' 'aarch64')`, provides `mmsd-tng`) [V:
+   aur.archlinux.org PKGBUILD for mmsd-tng-git], so an aarch64 build is
+   possible; whether any ALARM aarch64 repository carries a prebuilt mmsd-tng
+   is [I] — check the ALARM package search at gate B, otherwise this port
+   needs its own PKGBUILD like the omatel packages.
 6. **Test criterion (future, owner-gated)**: one MMS round-trip to an
    owner-approved recipient, only after the R5 data gate passes, written as an
    owner-gated step with Expect/Stop/Rollback per AGENTS.md rule 1; no phone
@@ -242,7 +279,11 @@ All upstream facts above were read with `gh api`/`gh search code` against
 derekross/omamobile at `c6d21721179ec715f586e9ed1d966704ba8b7575` and the app
 release tarballs pinned in the PKGBUILDs; packaging facts from
 archlinux.org and aur.archlinux.org package pages. No phone command was run;
-nothing here authorises one. No serials, IMEI/IMSI values, MAC addresses,
+nothing here authorises one. The modem has never been started on
+instantnoodlep (MM is initially stopped at MODEM-M5 gate C [V:
+MODEM-M5-DELTA.md:335]), so nothing in this note describes telephony working
+on the phone — every on-device statement is a gated future step (R3-R7).
+No serials, IMEI/IMSI values, MAC addresses,
 e-mail addresses or phone numbers appear in this note (AGENTS.md rules 4/4a);
 carrier names and APNs are deliberately kept out, as upstream does [V:
 docs/TELEPHONY-APPS-PLAN.md §7.6 "Never the IMSI... or an APN"].
