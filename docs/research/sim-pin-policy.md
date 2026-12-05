@@ -361,8 +361,9 @@ owner* below:
 3. **The SIM's PIN lock stays off for bring-up.** The first SIM-enabled
    session uses a card whose PIN lock was disabled in another phone
    (upstream's rule too). A PIN-enabled card only goes in after the unlock
-   sheet (rule 4) has shipped — or after an argv-safe helper exists (D3) —
-   because no compliant manual unlock exists before that (rule 9).
+   sheet (rule 4) has shipped — or after an argv-safe helper exists (D3,
+   the sole authorized exception in rule 5) — because no compliant manual
+   unlock exists before that (rule 9).
 4. **Unlock goes through ModemManager.** The shell reads
    `Modem.UnlockRequired` and `Modem.UnlockRetries`, shows an unlock sheet
    with the remaining retry count, and calls `Sim.SendPin` as the
@@ -378,7 +379,13 @@ owner* below:
    profile [V: nm-modem-broadband.c, `CONNECT_STEP_UNLOCK`, §2.2] — and
    nothing in this stack calls `Modem.Simple.Connect` with a `pin` property
    [V: Simple.xml:41-56]. No component but the sheet calls `SendPin` or
-   `SendPuk`.
+   `SendPuk` — the single explicit exception being the argv-safe helper if
+   the owner commissions it under D3 before the sheet ships: that helper is
+   then the sole authorized caller of `SendPin` in the sheet's place until
+   the sheet exists (`SendPuk` stays sheet-only, rule 7), and it is bound
+   by the same checks as the sheet — same polkit action (rule 4), retry
+   count read and shown before every attempt, stop on an unreported count,
+   last-try confirmation (rule 6).
 6. **One attempt per user action; the count is shown before every attempt;
    no count, no attempt.** Nothing retries a PIN unattended. If
    `UnlockRetries` does not report the count for the required code — MM
@@ -400,7 +407,10 @@ owner* below:
    exists in the shipped tooling — mmcli accepts the PIN only as a
    command-line argument [V: mmcli(1), §2.1] — so this policy recommends
    no manual unlock procedure, and the PIN lock stays off (rule 3) until
-   the sheet or an owner-commissioned argv-safe helper (D3) exists.
+   the sheet or an owner-commissioned argv-safe helper (D3) exists. If the
+   owner commissions that helper, it takes the sheet's place as the sole
+   authorized caller of `SendPin` (rule 5's exception) and is bound by the
+   sheet's retry checks (rule 6).
 10. **The eSIM stack is recorded, not built.** lpac-over-QMI/QRTR is the
     free-software profile path for QRTR devices with an eUICC; on this
     port it is reference material only (§5.2).
@@ -437,7 +447,14 @@ count is absent or misread; a disposable test card with a known spare
 attempt costs money and sourcing but makes the wrong-PIN test safe.
 Which card is used — and whether the wrong-PIN test runs at all before
 the sheet ships — is the owner's call; this note only requires owner
-approval and a known spare attempt.
+approval and a known spare attempt. A "spare" attempt means:
+immediately before the deliberate wrong PIN is submitted,
+`Modem.UnlockRetries` reports **at least two** remaining tries for the
+`sim-pin` code. One reported remaining try is not spare — a wrong PIN
+there decrements the counter to zero and the card demands the PUK (§2.2) —
+so the test stops without sending unless the count is at least two, and
+stops as well if `UnlockRetries` does not report the `sim-pin` count at
+all (rule 6).
 
 **D3 — interim unlock before the sheet ships.** No compliant manual
 fallback exists today (rule 9). If a PIN-enabled card must go in before
@@ -445,7 +462,14 @@ the sheet, the options are: keep the PIN lock off until the sheet (no
 work — the default this note assumes), or commission an argv-safe unlock
 helper first (a small tool calling `Sim.SendPin` with the secret only as
 a D-Bus argument; cost: new code, review and packaging before any
-SIM-enabled session).
+SIM-enabled session). If the owner selects the helper, it is the only
+component besides the sheet authorized to call `SendPin` until the sheet
+ships (rule 5's exception; `SendPuk` stays sheet-only, rule 7), and it
+must apply the sheet's checks before every submission: read and show
+`Modem.UnlockRetries`, stop if the count for the required code is not
+reported, and require explicit confirmation on the last try (rule 6).
+The §8 item 3 wrong-PIN test then runs through that helper under the same
+checks.
 
 ## 8. Open phone checks
 
@@ -461,13 +485,18 @@ All offline above; these settle the [I] marks on the device, in gate order:
    `Modem.UnlockRequired` = none and checks whether `UnlockRetries` is
    populated at all on the SDX55 QMI path — this tells us whether the
    sheet's count display will have data on this modem.
-3. Wrong-PIN decrement test — only after the sheet (or an argv-safe
-   helper, D3) exists, and only on an owner-approved test card with a
-   known spare retry count (D2), never the owner's line: stop without
-   sending if `UnlockRetries` does not report the count. One deliberate
-   wrong PIN, then re-read `UnlockRetries`; verify the counter decrements
-   and no MM-side or NM-side retry occurs, and record the D-Bus error MM
-   returns (for the sheet's error copy). None of this has been run yet.
+3. Wrong-PIN decrement test — only after the sheet exists, or after the
+   argv-safe helper if the owner commissioned it under D3 (then the sole
+   authorized caller of `SendPin`, rule 5), and only on an owner-approved
+   test card (D2), never the owner's line. Immediately before submitting
+   the deliberate wrong PIN, re-read `Modem.UnlockRetries` and require at
+   least two remaining tries reported for the `sim-pin` code: one
+   remaining try is not enough, because a wrong PIN there moves the card
+   to PUK lock (§2.2); stop without sending if the count is absent or
+   below two. One deliberate wrong PIN, then re-read `UnlockRetries`;
+   verify the counter decrements and no MM-side or NM-side retry occurs,
+   and record the D-Bus error MM returns (for the sheet's error copy).
+   None of this has been run yet.
 4. Read `Sim.Eid` and `Sim.SimType` once: expect empty EID and "physical"
    — but this only shows that no eUICC is active in the exposed slot; it
    does not settle the built-in-eUICC question, which needs a
