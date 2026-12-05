@@ -71,7 +71,20 @@ for section in Expect Stop Rollback; do
     { print }
     $0 == section { print "fastboot flash boot_b x.img" }
   ' "$original" >"$request"
-  reject "bare write in $section" 'expected a section' "$lint" "$work"
+  reject "bare write in $section" 'write token requires' "$lint" "$work"
+  awk -v section="### $section" '
+    { print }
+    $0 == section { print "> [I] Run fastboot snapshot-update cancel." }
+  ' "$original" >"$request"
+  hit=$(sed -n '/Run fastboot/=' "$request")
+  reject "write in $section prose" "$request:$hit: write token requires" "$lint" "$work"
+done
+for field in title preflight owner-action; do
+  case $field in
+    title) sed '2c # Run fastboot -w first' "$original" >"$request" ;;
+    *) sed "/^source:/a $field: [I] Run tools/instantnoodlep-slot-b-mark first." "$original" >"$request" ;;
+  esac
+  reject "write in $field" 'write token requires' "$lint" "$work"
 done
 sed 's/^```sh$/~~~sh/; s/^```$/~~~/' "$original" >"$request"
 reject 'tilde fence' 'expected a section' "$lint" "$work"
@@ -82,7 +95,8 @@ reject 'indented fence' 'expected a section' "$lint" "$work"
 
 for words in 'GO GIVEN' 'owner approved' "owner's go" $'owner\342\200\231s go' 'go givet' 'godkendt' 'ejerens go'; do
   sed "s/^# .*/# $words/" "$original" >"$request"
-  reject "approval wording: $words" 'approval wording belongs in results' "$lint" "$work"
+  output=$("$lint" "$work" 2>&1)
+  [[ $output == *'warning: approval wording belongs in results'* ]]
 done
 sed '/^class:/a flash-gate: yes: ' "$original" >"$request"
 reject 'empty legacy flash gate' 'unexpected request field' "$lint" "$work"
@@ -90,12 +104,33 @@ cp -- "$original" "$request"
 
 write="$work/requests/2026-12-05-dell-daily-promotion.md"
 write_original="$queue/requests/${write##*/}"
-sed '/^## Step b5/,$d' "$write_original" >"$write"
-reject 'boot_b flash without B5' 'requires a following B5 step' "$lint" "$work"
+for cmd in 'fastboot flash boot_b x' 'fastboot flash boot x' 'fastboot --slot b flash boot x' \
+  'fastboot --slot=b flash boot x' 'fastboot update x.zip' 'fastboot flashall' \
+  'fastboot --slot b flashall' 'fastboot --slot all flash boot x' 'fastboot --set-active=b'; do
+  sed "/^## Step b5/,"'$d'"; /^fastboot flash/c $cmd" "$write_original" >"$write"
+  reject "$cmd without B5" 'requires a following B5 step' "$lint" "$work"
+done
+for cmd in 'fastboot flash super x' 'fastboot flash boot_a x' 'fastboot update x.zip' 'fastboot --slot all flash boot x'; do
+  sed "/^fastboot flash/c $cmd" "$write_original" >"$write"
+  reject "$cmd even with B5" 'outside the slot-B safety model' "$lint" "$work"
+done
 sed '/^## Step b5/,$d; /^fastboot flash/a tools/instantnoodlep-slot-b-mark' "$write_original" >"$write"
 reject 'combined flash and B5' 'each writing command needs its own' "$lint" "$work"
-sed '/^ssh /c tools/instantnoodlep-slot-b-mark' "$write_original" >"$write"
+sed '/blockdev --setrw/c tools/instantnoodlep-slot-b-mark' "$write_original" >"$write"
 reject 'host helper substituted for B5' 'exact slot-B GPT transaction' "$lint" "$work"
+sed "s/^## Step b5$/## Step mark/; /^ssh .*skip=/c ssh root@172.16.42.1 'uname -r'" "$write_original" |
+  sed '/blockdev --getro/d' >"$write"
+reject 'B5 without a B5 label' 'separate b5 step' "$lint" "$work"
+sed 's|^fastboot flash .*|fastboot flash boot_b "$IMG"|' "$write_original" >"$write"
+reject 'opaque write in write request' 'one literal invocation' "$lint" "$work"
+{
+  cat "$write_original"
+  sed -n '/^## Step /,$p' "$original" |
+    awk '{print} /^### Rollback$/ {print "```sh\nfastboot erase userdata\n```"}'
+} >"$write"
+reject 'embedded write in otherwise read-only step of write request' 'own Commands block' "$lint" "$work"
+sed 's/dd if=\/dev\/sde bs=/dd if=\/dev\/sde of=\/dev\/sde bs=/' "$write_original" >"$write"
+reject 'B5 verification with an output device' 'own Commands block' "$lint" "$work"
 for marker in Commands Expect Stop Rollback; do
   awk -v marker="$marker" '
     /^## Step / { step++ }
@@ -110,6 +145,9 @@ done
 sed '/^fastboot flash/d' "$write_original" >"$write"
 reject 'write step with empty command fence' 'empty command fence' "$lint" "$work"
 cp -- "$write_original" "$write"
+mv -- "$request" "${request%.md}.MD"
+reject 'uppercase request extension' 'invalid request filename' "$lint" "$work"
+mv -- "${request%.md}.MD" "$request"
 mkdir "$work/requests/duplicate"
 cp -- "$request" "$work/requests/duplicate/"
 reject 'duplicate request id' 'duplicate file id' "$lint" "$work"
@@ -137,22 +175,57 @@ cp -- "$work/result" "$result"
 
 write_result="$work/results/2026-12-05-dell-daily-promotion.run-1.md"
 sed 's/^outcome:.*/outcome: pass/; s/^kernel-observed:.*/kernel-observed: yes/' "$work/result" >"$write_result"
-printf '%s\n' 'step-go: flash-boot-b 2026-12-05 "Run the flash now."' >>"$write_result"
+printf '%s\n' 'step-go: flash-boot-b 2026-12-05T12:00:00Z "Run the flash now."' >>"$write_result"
 reject 'passing write without per-step B5 record' 'requires an owner record' "$lint" "$work"
-printf '%s\n' 'step-go: b5 2026-12-05 "Run the mark now."' >>"$write_result"
+printf '%s\n' 'step-go: b5 2026-12-05T12:05:00Z "Run the mark now."' >>"$write_result"
 "$lint" "$work"
+run=${write_result##*/}
+run=${run%.md}
+gate_error='owner go in the selected pending results ledger'
+reject 'finished ledger cannot grant a new go' "$gate_error" "$lint" --check-go "$work" "$run" b5
+rm -- "$write_result"
+sed 's/^# .*/# The owner approved this/' "$write_original" >"$write"
+reject 'entry approval cannot authorize a write' "$gate_error" "$lint" --check-go "$work" "$run" flash-boot-b
+sed '/^source:/a step-go: flash-boot-b 2026-12-05T12:00:00Z "Run it now."' "$write_original" >"$write"
+reject 'entry cannot carry a structured go' 'unexpected request field' "$lint" "$work"
+cp -- "$write_original" "$write"
+sum=$(sha256sum <"$write")
+printf '%s\n' '<!-- SPDX-License-Identifier: MIT -->' '# Pending Dell run' 'outcome: pending' \
+  "request-sha256: ${sum%% *}" 'step-go: flash-boot-b 2026-12-05T12:00:00Z "Run the flash now."' >"$write_result"
+"$lint" --check-go "$work" "$run" flash-boot-b
+reject 'flash go cannot authorize B5' "$gate_error" "$lint" --check-go "$work" "$run" b5
+reject 'go for a different run' "$gate_error" "$lint" --check-go "$work" "${run%.run-*}.run-2" flash-boot-b
+printf '%s\n' 'step-go: b5 2026-12-05T12:05:00Z "Run the mark now."' >>"$write_result"
+"$lint" --check-go "$work" "$run" b5
+printf '\n' >>"$write"
+reject 'go for edited request' "$gate_error" "$lint" --check-go "$work" "$run" flash-boot-b
+cp -- "$write_original" "$write"
 rm -- "$write_result"
 
+# Probe the actual subprocess environment even on hosts with only C locales.
+mkdir "$work/bin"
+real_awk=$(command -v awk)
+export real_awk
+printf '%s\n' '#!/usr/bin/env bash' '[[ ${LC_ALL:-} == C ]] || exit 99' 'exec "$real_awk" "$@"' >"$work/bin/awk"
+chmod +x "$work/bin/awk"
+env -u LC_ALL PATH="$work/bin:$PATH" "$lint" "$work"
+
 # Construct synthetic identifier-shaped values only in temporary files.
-for pattern in mac-colon mac-dash imei imei-spaced serial boot-serial ssid bssid email; do
+for pattern in mac-colon mac-dash imei imei-spaced imei-dashed imei-dotted serial serial-colon bootloader-serial prop-serial boot-serial ssid essid bssid email; do
   case $pattern in
     mac-colon) value=$(printf '%02x:%02x:%02x:%02x:%02x:%02x' 2 0 0 0 0 1) ;;
     mac-dash) value=$(printf '%02x-%02x-%02x-%02x-%02x-%02x' 2 0 0 0 0 1) ;;
     imei) value=$(printf '%015d' 0) ;;
     imei-spaced) value=$(printf '%02d %06d %06d %01d' 0 0 0 0) ;;
+    imei-dashed) value=$(printf '%02d-%06d-%06d-%01d' 0 0 0 0) ;;
+    imei-dotted) value=$(printf '%02d.%06d.%06d.%01d' 0 0 0 0) ;;
     serial) value='serialno=fixture' ;;
+    serial-colon) value='serialno: fixture' ;;
+    bootloader-serial) value='(bootloader) serialno: fixture' ;;
+    prop-serial) value='[ro.serialno]: [fixture]' ;;
     boot-serial) value='androidboot.serialno fixture' ;;
     ssid) value='SSID: fixture' ;;
+    essid) value='ESSID:"fixture"' ;;
     bssid) value='BSSID=fixture' ;;
     email) value=$(printf '%s@%s' fixture example.invalid) ;;
   esac

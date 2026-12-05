@@ -29,20 +29,22 @@ Commands empty and describe the action in `owner-action:`. [Lint grammar](../../
 | `owner-hands` | Required screen, button or cable action and any allowlisted reads or RAM boot. |
 | `write` | Any invocation outside those allowlists. This includes recovery commands outside the allowlist even when they do not themselves write flash. |
 
-[V] The lint classifies whole invocations and checks the declared class
-against the highest class it finds. Every invocation outside the allowlist
-gets its own step with its exact command, expected output, stop condition
-and rollback. Plan any executable write rollback as a separately gated step
-or recovery request. The lint validates structure and command shapes. The
-coordinator checks prerequisites, image paths and the effects of commands
-before requesting permission. [Lint](../../../scripts/phone-queue-lint).
+[V] The lint scans every request line for write command tokens and checks
+whole invocations against the allowlist inside command fences. It reports
+the line containing a write token outside a fence. Put each writing
+invocation in its own Commands block with expected output, a stop condition
+and rollback. Plan writing rollback commands as separately gated steps or
+recovery requests. The coordinator checks prerequisites, image paths and
+command effects before requesting permission. [Lint](../../../scripts/phone-queue-lint).
 
 [V] The coordinator obtains the owner's explicit permission for each write
 before running it. Boot B flash and the B5 GPT transaction are distinct
 gates. Between them, follow the plan to boot the candidate once and prepare
-B5 from fresh reads. A rollback flash also clears the success bit and needs
-its own following B5. Keep owner decisions in the per-run result. [Hardware
-rules](../../../AGENTS.md) · [B5 learning](../../../.trail/learnings/2026-11-25-run-b5-after-every-boot-b-claude.md).
+B5 from fresh reads. Treat unsuffixed boot flashes, bulk fastboot operations
+and all-slot writes as possible boot B writes when checking for B5. Bulk
+operations and explicit writes to protected partitions are refused under
+the slot B safety model. A rollback boot B flash needs its own following B5.
+[Hardware rules](../../../AGENTS.md) · [B5 learning](../../../.trail/learnings/2026-11-25-run-b5-after-every-boot-b-claude.md).
 
 ## Results
 
@@ -55,11 +57,29 @@ could not reach the kernel, record `no` and use the expected release and full
 command line from the image. Capture logs in
 a private path under `captures/` and copy only concise redacted evidence.
 
-[V] Record each executed writing step with a `step-go:` line containing the
-step slug, date and the owner's exact words in double quotes, with private
-identifiers redacted. A passing write run requires a record for each writing
-step. For incomplete runs, include records for the steps executed and name
-the last step reached in evidence. [Lint](../../../scripts/phone-queue-lint).
+[V] Before the first write, the coordinator opens the per-run results ledger
+with an SPDX header, a title, `outcome: pending` and `request-sha256:` with the
+SHA-256 of the prepared request file. After the owner gives the go for a
+specific step, the coordinator records the step slug, UTC timestamp and
+owner's exact words in double quotes on a `step-go:` line, with private
+identifiers redacted. The record has the form
+`step-go: STEP YYYY-MM-DDTHH:MM:SSZ "OWNER WORDS"`.
+
+[I] Before executing each write, the coordinator runs the gate check with
+that run ID and step and stops if it fails.
+
+```sh
+scripts/phone-queue-lint --check-go docs/agents/phone-queue YYYY-MM-DD-slug.run-N STEP
+```
+
+[V] The check requires a go for that step in the selected pending ledger
+and verifies the request hash. Approval wording in a request only produces
+a lint warning. The bench accepts RAM jobs and refuses partition writes at
+its runner boundary. After the run, the coordinator replaces `pending` with
+the outcome and completes the result fields. A passing write run requires a
+record for each writing step. For incomplete runs, include records for the
+steps executed and name the last step reached in evidence.
+[Lint](../../../scripts/phone-queue-lint) · [Bench](../../../tools/instantnoodlep-bench).
 
 [V] Interpret bench outcomes using this table. Strip a journal's `done-`
 prefix before mapping. Use `fail` only with evidence that the kernel ran and

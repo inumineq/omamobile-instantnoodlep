@@ -24,7 +24,7 @@ fastboot flash boot_b /var/tmp/phone-queue/qualified-dell.img
 
 ### Rollback
 
-> [I] Stay in fastboot. Prepare a separate recovery flash gate for /var/tmp/phone-queue/known-good-daily.img and a following B5 gate for that install. Use the recovery path in DUAL-USE Gate 7.
+> [I] Stay in the bootloader. Prepare a separate recovery gate for /var/tmp/phone-queue/known-good-daily.img and a following B5 gate for that install. Use the recovery path in DUAL-USE Gate 7.
 
 ## Step b5
 
@@ -37,7 +37,18 @@ ssh root@172.16.42.1 'set -e; trap "blockdev --setro /dev/sde" EXIT; blockdev --
 ### Expect
 
 > [I] Before requesting this gate, take fresh GPT reads from the newly booted candidate and prepare the sectors and original-sector manifest per BRINGUP-M1b B5. Stage and checksum only the four new sectors at /tmp/b5 on the phone.
-> [I] All four writes complete. Verify each read-back SHA-256 against the manifest and confirm that sde is read-only again before reboot. Then confirm active slot b, successful yes and unbootable no in fastboot before returning to daily.
+> [I] All four writes complete. Verify each read-back SHA-256 against the manifest and confirm that sde is read-only again before reboot.
+
+```sh
+ssh root@172.16.42.1 'set -eo pipefail; for l in 1 3 655356 655359; do dd if=/dev/sde bs=4096 skip=$l count=1 iflag=direct | sha256sum; done'
+ssh root@172.16.42.1 'blockdev --getro /dev/sde'
+```
+
+> [I] After the read-back and read-only checks pass, enter the bootloader. Confirm active slot b, successful yes and unbootable no before returning to daily. Keep the raw output private.
+
+```sh
+fastboot getvar all
+```
 
 ### Stop
 

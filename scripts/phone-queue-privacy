@@ -29,7 +29,7 @@ function report(kind) {
     # Count digits rather than including spaces in the length. Require
     # token boundaries so SHA-256 hashes can contain long numeric substrings.
     rest = line
-    while (match(rest, /(^|[^[:alnum:]])[0-9]([0-9[:blank:]]*[0-9])?([^[:alnum:]]|$)/)) {
+    while (match(rest, /(^|[^[:alnum:]])[0-9]+(([.-]|[[:blank:]]+)[0-9]+)*([^[:alnum:]]|$)/)) {
         token = substr(rest, RSTART, RLENGTH)
         gsub(/[^0-9]/, "", token)
         if (length(token) >= 15) {
@@ -39,10 +39,10 @@ function report(kind) {
         end = RSTART + RLENGTH - 1
         rest = substr(rest, end + (substr(rest, end, 1) ~ /[0-9]/))
     }
-    if (line ~ /serialno[[:blank:]]*=|androidboot[.]serialno/)
+    if (line ~ /serialno[]]?[[:blank:]]*[:=]|androidboot[.]serialno/)
         report("serial identifier")
-    if (line ~ /(^|[^a-z0-9_])b?ssid[[:blank:]]*[:=]/ ||
-        line ~ /^[[:blank:]]*([-*>][[:blank:]]*)?b?ssid[[:blank:]]+/)
+    if (line ~ /(^|[^a-z0-9_])[be]?ssid[[:blank:]]*[:=]/ ||
+        line ~ /^[[:blank:]]*([-*>][[:blank:]]*)?[be]?ssid[[:blank:]]+/)
         report("SSID line")
     if (line ~ /[a-z0-9._%+-]+@[a-z0-9.-]+[.][a-z][a-z]+/)
         report("email address")
