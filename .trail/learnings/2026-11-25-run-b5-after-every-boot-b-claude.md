@@ -28,4 +28,7 @@ touches:
   B5 from fresh reads. Do not pick anything in stock recovery.
 ## Decided
 - A boot_b flash block is not done until B5 has run and fastboot reads
-  `slot-successful:b: yes`. Put B5 in the same owner go as the flash.
+  `slot-successful:b: yes`. B5 writes the GPT, so it
+  needs its own explicit owner go, given after the fresh sector reads
+  (BRINGUP-M1b-PLAN 5/B5, AGENTS.md rule 1). Plan it into the same session
+  as the flash; the flash approval never covers it.
