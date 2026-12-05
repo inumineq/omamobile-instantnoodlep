@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+if [[ $# != 4 ]]; then
+    echo "Usage: $0 KERNEL_REPO COMMIT REFERENCE_KBUILD NEW_OUTPUT_DIR" >&2
+    exit 2
+fi
+export LC_ALL=C TZ=UTC
+unset KCONFIG_CONFIG KBUILD_OUTPUT MAKEFLAGS MFLAGS
+
+repo=$(realpath -- "$1")
+commit=$(git -C "$repo" rev-parse --verify --end-of-options "$2^{commit}")
+reference=$(realpath -- "$3")
+compile=$reference/include/generated/compile.h
+uts=$reference/include/generated/utsversion.h
+KBUILD_BUILD_USER=$(awk -F '"' '/^#define LINUX_COMPILE_BY / {print $2}' "$compile")
+KBUILD_BUILD_HOST=$(awk -F '"' '/^#define LINUX_COMPILE_HOST / {print $2}' "$compile")
+KBUILD_BUILD_VERSION=$(cat "$reference/.version")
+KBUILD_BUILD_TIMESTAMP=$(sed -nE 's/^#define UTS_VERSION "#[0-9]+ SMP PREEMPT (.+)"$/\1/p' "$uts")
+if [[ -z $KBUILD_BUILD_USER || -z $KBUILD_BUILD_HOST || -z $KBUILD_BUILD_TIMESTAMP ]] ||
+    ! grep -Fxq '#define UTS_VERSION "# SMP PREEMPT "' "$reference/init/utsversion-tmp.h"; then
+    echo "Reference does not have the expected daily-kernel build stamps" >&2
+    exit 1
+fi
+export KBUILD_BUILD_USER KBUILD_BUILD_HOST KBUILD_BUILD_VERSION KBUILD_BUILD_TIMESTAMP
+
+# Read the first newc entry mtime. The post-build cmp checks the entire cpio.
+mtime=$(python3 - "$reference/usr/initramfs_data.cpio" <<'PY'
+import sys
+
+with open(sys.argv[1], "rb") as archive:
+    header = archive.read(110)
+if len(header) != 110 or header[:6] != b"070701":
+    sys.exit("Reference is missing the expected uncompressed newc initramfs")
+print(int(header[46:54], 16))
+PY
+)
+cpio_stamp=$(date -u -d "@$mtime" '+%F %T UTC')
+mkdir -- "$4"
+out=$(realpath -- "$4")
+mkdir "$out/source" "$out/build"
+git -C "$repo" archive "$commit" | tar -xf - -C "$out/source"
+cp -- "$reference/.config" "$out/build/.config"
+
+# Restore the original placeholder banner separately from the final banner.
+# The historical default cpio mtime was independent of either banner.
+# shellcheck disable=SC2016 # Make variables are literal here.
+sed -i '/^$(obj)\/utsversion-tmp.h: FORCE/i $(obj)/utsversion-tmp.h: KBUILD_BUILD_VERSION =\n$(obj)/utsversion-tmp.h: KBUILD_BUILD_TIMESTAMP =' "$out/source/init/Makefile"
+sed -i "s/\$(KBUILD_BUILD_TIMESTAMP)/$cpio_stamp/g" "$out/source/usr/Makefile"
+kmake=(make -C "$out/source" O="$out/build" ARCH=arm64 LLVM=1 LOCALVERSION=)
+"${kmake[@]}" olddefconfig
+cmp -- "$reference/.config" "$out/build/.config"
+"${kmake[@]}" -j"${JOBS:-$(nproc)}" Image.gz
+for file in init/utsversion-tmp.h include/generated/utsversion.h usr/initramfs_data.cpio; do
+    cmp -- "$reference/$file" "$out/build/$file"
+done
+printf 'Control Kbuild output: %s/build\n' "$out"

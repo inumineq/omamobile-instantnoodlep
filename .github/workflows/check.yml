@@ -35,7 +35,7 @@ jobs:
             --security-opt apparmor=unconfined \
             --volume "$GITHUB_WORKSPACE:/checkout:ro" archlinux:latest bash -ec '
               pacman-key --init
-              pacman -Syu --noconfirm --needed git gcc clang lld python shellcheck dtc cpio openssh patch gnupg diffutils ripgrep
+              pacman -Syu --noconfirm --needed git gcc clang lld llvm zstd make jq python shellcheck dtc cpio openssh patch gnupg diffutils ripgrep
               useradd --create-home checker
               cp -a /checkout /tmp/repo
               chown -R checker:checker /tmp/repo
@@ -48,4 +48,5 @@ jobs:
             --allow-skip 'tests/instantnoodlep-probe: initramfs build and refusal checks: set OMAMOBILE' \
             --allow-skip 'tests/instantnoodlep-probe: AOSP header and cpio read-back checks: set MKBOOTIMG beside unpack_bootimg.py; cpio tools are required' \
             --allow-skip 'tests/instantnoodlep-probe: generated-DTB refusals and both happy paths: key/cpio/AOSP prerequisites are incomplete; set OMAMOBILE' \
+            --allow-skip 'tests/instantnoodlep-kernel-config: config parity needs an exported daily kernel tree and the original daily config' \
             "$range"
