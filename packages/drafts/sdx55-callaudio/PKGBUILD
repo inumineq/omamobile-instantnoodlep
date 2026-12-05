@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: MIT
+# shellcheck shell=bash
+# shellcheck disable=SC2034,SC2154 # makepkg consumes metadata and supplies pkgdir/srcdir.
+#
+# DRAFT (swarm task V8, sw-nura-userspace, 2026-12-05) — not built into any
+# image. Call-audio routing for the SDX55 voice calls: sdx55-callaudio holds
+# the hostless CS-Voice PCM open and sets the VA mixer routes while a call is
+# up; sdx55-callaudiod is the D-Bus stand-in for org.mobian_project.CallAudio
+# that switches the amplifiers. Bound to the kernel Q6Voice graph (kernel
+# patches 0117-0137, a different wave); test with our shell, not only Plasma
+# (docs/research/nura-userspace-packaging.md).
+#
+# LICENCE GAP: no header in the upstream scripts; clarify before landing.
+pkgname=sdx55-callaudio
+pkgver=20261117 # date of the pinned Nura commit
+pkgrel=1
+pkgdesc="SDX55 voice call audio path for the OnePlus 8 Pro (draft)"
+arch=(any)
+url="https://github.com/darknagel/oneplus-instantnoodlep-nura-unofficial"
+license=(Unknown) # no header in upstream files; see docs/research/nura-userspace-packaging.md
+depends=(python3 alsa-lib alsa-utils modemmanager python-gobject)
+
+_nura=498f76983128d04bda7afde4b0954e427883ed0f
+_nura_raw="https://raw.githubusercontent.com/darknagel/oneplus-instantnoodlep-nura-unofficial/$_nura"
+
+source=(
+  "$_nura_raw/modem/sdx55-callaudio.py"
+  "$_nura_raw/modem/sdx55-callaudiod.py"
+)
+sha256sums=(
+  ab114a4888f626a4470835950761928caef8f4af11182bd0c3acf20c5cf17588
+  47e11555a2871ad5c64f46773f00eef1dc32fda7c81f42a4361677fdb5e03c3d
+)
+
+package() {
+  install -Dm755 "$srcdir/sdx55-callaudio.py" "$pkgdir/usr/bin/sdx55-callaudio"
+  install -Dm755 "$srcdir/sdx55-callaudiod.py" "$pkgdir/usr/bin/sdx55-callaudiod"
+
+  cat > "$pkgdir/usr/lib/systemd/system/sdx55-callaudio.service" <<'UNIT'
+[Unit]
+Description=SDX55 voice call audio path
+After=ModemManager.service sound.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/bin/sdx55-callaudio
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+  # D-Bus activated in the user session, as in modem/install.sh.
+  install -Dm644 /dev/stdin "$pkgdir/usr/share/dbus-1/services/org.mobian_project.CallAudio.service" <<'SVC'
+[D-BUS Service]
+Name=org.mobian_project.CallAudio
+Exec=/usr/bin/sdx55-callaudiod
+SVC
+}

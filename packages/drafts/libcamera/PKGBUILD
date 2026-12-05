@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: MIT
+# shellcheck shell=bash
+# shellcheck disable=SC2034,SC2154 # makepkg consumes metadata and supplies pkgdir/srcdir.
+#
+# DRAFT (swarm task V8, sw-nura-userspace, 2026-12-05) — not built into any
+# image. libcamera 0.8.0 with the sixteen instantnoodlep patches from the
+# Nura reference clone (sensor properties for S5K3M5/IMX586/IMX689/GC5035,
+# software-ISP contrast/PDAF autofocus, AWB). ABI caveat: Arch extra ships
+# libcamera 0.7.2, so the whole camera stack (PipeWire, IPA modules) must move
+# to 0.8.0 together. The stock tuning/statistics patch (pmaports 0055) is
+# deliberately NOT included — provenance unresolved
+# (docs/research/nura-userspace-packaging.md, "What must stay out").
+pkgname=libcamera
+pkgver=0.8.0
+pkgrel=1
+pkgdesc="Linux camera framework, 0.8.0 with instantnoodlep sensor and software-ISP patches (draft)"
+arch=(aarch64)
+url="https://libcamera.org/"
+license=(LGPL-2.1-or-later) # pmaports 0034 APKBUILD
+depends=(glib2 libyaml systemd-libs)
+# TODO(land): resolve the exact Arch -devel package names for the optional
+# gstreamer/pipewire/v4l2/qcam parts.
+makedepends=(meson glib2 libyaml gstreamer gst-plugins-base libpipewire
+             libtiff python3)
+provides=(libcamera=0.8.0)
+options=(!check)
+
+_commit=df8e348d64b4932a0676256ed24f0da3ee9438bc # gitlab.freedesktop.org/camera/libcamera tag v0.8.0
+_nura=498f76983128d04bda7afde4b0954e427883ed0f    # darknagel/oneplus-instantnoodlep-nura-unofficial
+_nura_raw="https://raw.githubusercontent.com/darknagel/oneplus-instantnoodlep-nura-unofficial/$_nura"
+
+source=(
+  "https://gitlab.freedesktop.org/camera/libcamera/-/archive/$_commit/libcamera-$_commit.tar.gz"
+  "$_nura_raw/libcamera-patches/0001-libcamera-camera_sensor-Add-Samsung-S5K3M5-sensor-pr.patch"
+  "$_nura_raw/libcamera-patches/0002-libcamera-camera_sensor-Add-IMX586-IMX689-and-GC5035.patch"
+  "$_nura_raw/libcamera-patches/0003-libcamera-software_isp-Add-a-sharpness-measure-to-th.patch"
+  "$_nura_raw/libcamera-patches/0004-libcamera-simple-Pass-focus-lens-controls-to-and-fro.patch"
+  "$_nura_raw/libcamera-patches/0005-ipa-softisp-Add-contrast-detection-autofocus.patch"
+  "$_nura_raw/libcamera-patches/0006-ipa-softisp-af-Shorten-the-scan.patch"
+  "$_nura_raw/libcamera-patches/0007-software_isp-Make-the-sharpness-measure-robust-again.patch"
+  "$_nura_raw/libcamera-patches/0008-software_isp-debayer_egl-Calculate-the-statistics-ov.patch"
+  "$_nura_raw/libcamera-patches/0009-software_isp-Calculate-the-statistics-for-every-seco.patch"
+  "$_nura_raw/libcamera-patches/0010-ipa-softisp-af-Climb-from-the-current-lens-position.patch"
+  "$_nura_raw/libcamera-patches/0011-software_isp-Base-the-white-balance-on-nearly-grey-p.patch"
+  "$_nura_raw/libcamera-patches/0012-ipa-libipa-awb-Add-an-optional-minGain-tuning-value.patch"
+  "$_nura_raw/libcamera-patches/0013-software_isp-Pass-a-phase-detection-result-to-the-IP.patch"
+  "$_nura_raw/libcamera-patches/0014-pipeline-simple-Capture-the-phase-detection-stream-o.patch"
+  "$_nura_raw/libcamera-patches/0015-ipa-softisp-af-Jump-to-focus-with-phase-detection.patch"
+  "$_nura_raw/libcamera-patches/0016-pipeline-simple-Prefer-the-sensor-mode-with-phas.patch"
+)
+sha256sums=(
+  a12cb93dfa08d9f9d598f06b9efc408cc86a909ff00db634b670254438f2e654
+  3b7fe5b578426095ab725943c124d713c88cdd5ea5ce39e073fc8cda48f6d020
+  e6a0ea0e71a7736a2537867bf0ddac03089a028a4d047b9182bccd59464625ed
+  2a73a71984162cc688a41fb6897a90cdd5837cc2afce6a492619ab6433d35bd7
+  f6c9851dbd817e5561abc0dd4f35408fbf2913991838b8542fc17173b6ae841f
+  c5482c259de62cae456850f9f28c1cfc3c35306e11d34d9991b00a433bea0ea4
+  b843c2a71e48443afc4508c7c8f6e97e97774df5549f4113a01fe7694501e1
+  794948d69f74f8716d5abc08505e4ca642d174608826fd841d61168a1af33df7
+  1e5957555bc168588c42fb2b50bdf6fdaf72968cbc1411ab68ccba635d462a1
+  2060ffd6cddc7639376345698bfd185d4deeba78a248a9a5d3870e08fee26fa3c
+  8c8e00c5f2acca189f9e841f0d401df324709c471f60accf9d272dc2b9b9e4da
+  b335b7cc9458649e8e6411b75dd2080d16c0e07adb36e404f509ce5d92f39b56
+  6fd8411c7b16c0856cb0a722c93d5a3bf41e1f038022473dbe3dbb22f2463a36
+  1a44c98128e10828f42f230c9ad9291552322980a5d436bf7eb6ca392fce61e1
+  2fae370f93f590c2d290b0e9c647efb5b7848b8f9b107fb917fa4f59121aad5e
+  7a45ae69fbcbb84209bae9085ec484d4d5b208fba8ea6d8a80e110ba7dd6f87c
+  f7fbb1ab5857ff4501e456c279fd8b041a98dfc17695d69efd5215dcfbae74d7
+)
+builddir="$srcdir/libcamera-$_commit"
+
+prepare() {
+  cd "$builddir"
+  local p
+  for p in "$srcdir"/00*-libcamera-*.patch "$srcdir"/00*-ipa-*.patch "$srcdir"/00*-software_isp-*.patch "$srcdir"/00*-pipeline-simple-*.patch; do
+    # Tested 2026-12-05 against v0.8.0 (df8e348d): 14 of 16 apply cleanly in
+    # filename order; 0008 and 0011 reject because they expect quadBayer_ from
+    # the pmaports-only "Add quad-Bayer CFA layout support" patch (sha512
+    # 47277fed... in Nura's pmaports 0008 source list), which is neither in
+    # libcamera v0.8.0 nor shipped as a file in the Nura clone.
+    # TODO(land): add that prerequisite patch, then all 16 apply.
+    patch -Np1 -i "$p"
+  done
+}
+
+build() {
+  # TODO(land): match the options of extra/libcamera (gstreamer, pipewire,
+  # v4l2, qcam, gst plugins) plus -Dipa=softisp so the softisp IPA module and
+  # its tuning-free defaults are built.
+  meson setup output "$builddir" --prefix=/usr --buildtype=release
+  meson compile -C output
+}
+
+package() {
+  DESTDIR="$pkgdir" meson install --no-rebuild -C output
+}

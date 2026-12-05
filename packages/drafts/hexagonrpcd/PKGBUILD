@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: MIT
+# shellcheck shell=bash
+# shellcheck disable=SC2034,SC2154 # makepkg consumes metadata and supplies pkgdir/srcdir.
+#
+# DRAFT (swarm task V8, sw-nura-userspace, 2026-12-05) — not built into any
+# image. hexagonrpcd = linux-msm/hexagonrpc v0.5.0 plus the five
+# instantnoodlep sensor-registry patches from the Nura reference clone, plus
+# slpi-guard and the fastrpc udev rule. Stock SLPI/SDSP firmware, libs and
+# sensor config are NOT packaged: they come from the owner's own partitions at
+# first boot (docs/research/nura-userspace-packaging.md).
+pkgname=hexagonrpcd
+pkgver=0.5.0
+pkgrel=1
+pkgdesc="Qualcomm HexagonFS daemon, with instantnoodlep writable sensor-registry patches (draft)"
+arch=(aarch64)
+url="https://github.com/linux-msm/hexagonrpc"
+license=(GPL-3.0-or-later) # upstream COPYING + pmaports 0004 APKBUILD
+depends=(json-c)
+makedepends=(linux-headers meson)
+options=(!check)
+
+_commit=435ed1cd68e20f8a9fe4871233ed1f8ce7ccf9e8 # linux-msm/hexagonrpc tag v0.5.0
+_nura=498f76983128d04bda7afde4b0954e427883ed0f    # darknagel/oneplus-instantnoodlep-nura-unofficial
+_nura_raw="https://raw.githubusercontent.com/darknagel/oneplus-instantnoodlep-nura-unofficial/$_nura"
+
+source=(
+  "https://github.com/linux-msm/hexagonrpc/archive/$_commit.tar.gz"
+  "$_nura_raw/hexagonrpc-patches/0001-hexagonrpcd-serve-sns_reg_version-next-to-the-sensor.patch"
+  "$_nura_raw/hexagonrpc-patches/0002-hexagonrpcd-listener-fetch-input-buffers-larger-than.patch"
+  "$_nura_raw/hexagonrpc-patches/0003-hexagonrpcd-listener-dispatch-method-IDs-above-30.patch"
+  "$_nura_raw/hexagonrpc-patches/0004-hexagonfs-add-writable-mapped-directories.patch"
+  "$_nura_raw/hexagonrpc-patches/0005-hexagonrpcd-support-writing-files-in-a-writable-pers.patch"
+  "$_nura_raw/pmaports-patches/0004-temp-hexagonrpcd-fork-to-let-the-sensor-DSP-write-it.patch"
+  "$_nura_raw/pmaports-patches/0006-oneplus-instantnoodlep-enable-sensors.patch"
+  "$_nura_raw/sensors/slpi-guard.sh"
+  "$_nura_raw/sensors/slpi-guard.service"
+)
+sha256sums=(
+  ad44b4e2a031f41a3982e02f957c2ba546378f145822e9034348612b9a1334db
+  011423b931e0199b29887051f66cf1e2e537299de1098e4606746a48abd8c139
+  e444568036c00aac700b59a480d3900e5b94ed7d47bc46a03d17c21e4e644918
+  6dbdab0afca965c4e42adeb4780bf22e213d0c43c585c2969eef5a7e9c5a4eb1
+  1ef798607822aff261171b591ef72f3a44fec86f16b5d1417dec648335b7f10c
+  9f0cb9675844b3560dffbdb247b49b23bd8fdd310a4062294a2e5485bde72b7b
+  1879a5049cd2a73479dd8f39b9959077ea9110dc645f04715db815be24530d97
+  3c9fbab00562420e00d5317e5a4de00efb2650b20e2a1c8f582dadab2ec1a0e2
+  12752cb72e44e8d12f8e57cba01460425f1118432634aae6f17f1ed8377f3c66
+  4e33bf8875e8d364860721db83207f7051097e2036ab52cc57f483fcb00dabae
+)
+builddir="$srcdir/hexagonrpc-$_commit"
+
+# extract_inner <pmaports-patch-in-srcdir> <inner "b/" path suffix> <out file>
+# Pulls one file's diff out of a Nura pmaports patch so it can be applied or
+# installed without vendoring the inner patch files into this repo.
+extract_inner() {
+  # The inner file is added by the outer patch, so its lines carry a leading
+  # "+" and the outer header (up to the first "@@") must be skipped.
+  awk -v suffix="$2" -v out="$3" '
+    /^diff --git / { keep = index($0, " b/" suffix) > 0; seen = 0; next }
+    keep && !seen { if ($0 ~ /^@@/) seen = 1; next }
+    keep { sub(/^\+/, ""); print > out }
+  ' "$1"
+}
+
+prepare() {
+  cd "$builddir"
+  patch -Np1 -i "$srcdir/0001-hexagonrpcd-serve-sns_reg_version-next-to-the-sensor.patch"
+  patch -Np1 -i "$srcdir/0002-hexagonrpcd-listener-fetch-input-buffers-larger-than.patch"
+  patch -Np1 -i "$srcdir/0003-hexagonrpcd-listener-dispatch-method-IDs-above-30.patch"
+  patch -Np1 -i "$srcdir/0004-hexagonfs-add-writable-mapped-directories.patch"
+  patch -Np1 -i "$srcdir/0005-hexagonrpcd-support-writing-files-in-a-writable-pers.patch"
+
+  extract_inner "$srcdir/0004-temp-hexagonrpcd-fork-to-let-the-sensor-DSP-write-it.patch" \
+    "temp/hexagonrpcd/10-fastrpc.rules" "$srcdir/10-fastrpc.rules"
+  extract_inner "$srcdir/0006-oneplus-instantnoodlep-enable-sensors.patch" \
+    "device/testing/device-oneplus-instantnoodlep/hexagonrpcd-sdsp.conf" "$srcdir/hexagonrpcd-sdsp.conf"
+  extract_inner "$srcdir/0006-oneplus-instantnoodlep-enable-sensors.patch" \
+    "device/testing/device-oneplus-instantnoodlep/hexagonrpcd.tmpfiles" "$srcdir/hexagonrpcd.tmpfiles"
+}
+
+build() {
+  meson setup output "$builddir" --prefix=/usr --buildtype=release
+  meson compile -C output
+}
+
+package() {
+  DESTDIR="$pkgdir" meson install --no-rebuild -C output
+  install -Dm644 "$srcdir/10-fastrpc.rules" -t "$pkgdir/usr/lib/udev/rules.d"
+  # Writable sensor registry for the SDSP service, Arch paths.
+  # TODO(land): confirm the upstream systemd unit name (hexagonrpcd-sdsp.service).
+  install -Dm644 "$srcdir/hexagonrpcd-sdsp.conf" \
+    "$pkgdir/usr/lib/systemd/system/hexagonrpcd-sdsp.service.d/writable-registry.conf"
+  install -Dm644 "$srcdir/hexagonrpcd.tmpfiles" "$pkgdir/usr/lib/tmpfiles.d/hexagonrpcd.conf"
+  # Stops the SLPI after repeated crashes instead of an RPMh-timeout loop.
+  install -Dm755 "$srcdir/slpi-guard.sh" "$pkgdir/usr/bin/slpi-guard"
+  install -Dm644 "$srcdir/slpi-guard.service" -t "$pkgdir/usr/lib/systemd/system"
+}

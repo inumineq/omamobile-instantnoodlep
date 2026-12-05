@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: MIT
+# shellcheck shell=bash
+# shellcheck disable=SC2034,SC2154 # makepkg consumes metadata and supplies pkgdir/srcdir.
+#
+# DRAFT (swarm task V8, sw-nura-userspace, 2026-12-05) — not built into any
+# image. Portable runtime of the Nura SDX55 modem helpers: GNSS (NMEA on
+# /dev/gnss-sdx55), SIM activation, modem state, the QRTR remote-FS daemon and
+# the EFS-save devcoredump hook, plus udev rules, modprobe and ModemManager
+# drop-ins. The firmware/EFS/NV/DDR import in modem/install.sh is deliberately
+# NOT packaged: it reads the phone's own partitions and stays an owner-local,
+# on-device step (docs/research/nura-userspace-packaging.md).
+#
+# LICENCE GAP: the upstream scripts carry no licence header and the Nura repo
+# has no top-level LICENSE; get the author's statement before landing.
+pkgname=sdx55-modem
+pkgver=20261117 # date of the pinned Nura commit
+pkgrel=1
+pkgdesc="SDX55 modem helper services for the OnePlus 8 Pro: GNSS, SIM, state, RFS, EFS-save (draft)"
+arch=(any)
+url="https://github.com/darknagel/oneplus-instantnoodlep-nura-unofficial"
+license=(Unknown) # no header in upstream files; see docs/research/nura-userspace-packaging.md
+depends=(python3 modemmanager systemd udev)
+
+_nura=498f76983128d04bda7afde4b0954e427883ed0f
+_nura_raw="https://raw.githubusercontent.com/darknagel/oneplus-instantnoodlep-nura-unofficial/$_nura"
+
+source=(
+  "$_nura_raw/modem/78-mm-sdx55-qrtr.rules"
+  "$_nura_raw/modem/ModemManager-sdx55.conf"
+  "$_nura_raw/modem/efssave.py"
+  "$_nura_raw/modem/modemstate.py"
+  "$_nura_raw/modem/rfsd.py"
+  "$_nura_raw/modem/sdx55-gnss-sleep.service"
+  "$_nura_raw/modem/sdx55-gnss.py"
+  "$_nura_raw/modem/sdx55-mhi-net.conf"
+  "$_nura_raw/modem/sdx55-sim.py"
+)
+sha256sums=(
+  504ea9024b2c09d6d15d58a981cd1d7339de70231aa065981cf8b29a899a364d
+  1133f785eca919052b8b1a8334926725969faf7f2402e9809333c89f5426aa73
+  b1d50bced3316b615f668f2dfacd04e7b2704f330c4f77df7c5e6530b8162f15
+  201b423ba899d21153bd91adaed0d7493b62f3f1ea5d31cc8cc80547d7d63c81
+  71c92f2658ca7d9684e3dc956abb0945f65feb7067c2e14376955635b127d0eb
+  36a09a5b28f00095327daea510dee0564ee711333cb5e607090b02d99f16062a
+  6ec640fd3562bbf8eb6a433a2684c9ebc7ce30a0efedd9c7f5ce569fc3b6fd93
+  f440e4af03b71c7607cc2d0fe6b611a5499911b650704af8dfcab2ff246ee489
+  93a94fe8b8615aac08aae560def99d5aa7036b2f52a4a0059270f144db71bf8a
+)
+
+package() {
+  install -Dm755 "$srcdir/efssave.py" "$pkgdir/usr/bin/sdx55-efssave"
+  install -Dm755 "$srcdir/rfsd.py" "$pkgdir/usr/bin/sdx55-rfsd"
+  install -Dm755 "$srcdir/sdx55-gnss.py" "$pkgdir/usr/bin/sdx55-gnss"
+  install -Dm755 "$srcdir/sdx55-sim.py" "$pkgdir/usr/bin/sdx55-sim"
+  install -Dm755 "$srcdir/modemstate.py" "$pkgdir/usr/bin/sdx55-modemstate"
+
+  install -Dm644 "$srcdir/78-mm-sdx55-qrtr.rules" -t "$pkgdir/usr/lib/udev/rules.d"
+  # The modem syncs its EFS through a devcoredump; answer it or the modem resets.
+  printf 'SUBSYSTEM=="devcoredump", ACTION=="add", RUN+="/usr/bin/python3 /usr/bin/sdx55-efssave %%k"\n' \
+    > "$srcdir/79-sdx55-efssave.rules"
+  install -Dm644 "$srcdir/79-sdx55-efssave.rules" -t "$pkgdir/usr/lib/udev/rules.d"
+  install -Dm644 "$srcdir/sdx55-mhi-net.conf" -t "$pkgdir/etc/modprobe.d"
+  install -Dm644 "$srcdir/ModemManager-sdx55.conf" \
+    "$pkgdir/usr/lib/systemd/system/ModemManager.service.d/sdx55.conf"
+
+  install -Dm644 "$srcdir/sdx55-gnss-sleep.service" -t "$pkgdir/usr/lib/systemd/system"
+
+  # Unit texts mirror modem/install.sh at the pinned Nura commit.
+  cat > "$pkgdir/usr/lib/systemd/system/sdx55-rfsd.service" <<'UNIT'
+[Unit]
+Description=SDX55 remote file system (TFTP over QRTR, instance 3)
+Before=ModemManager.service
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/bin/sdx55-rfsd 3
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  cat > "$pkgdir/usr/lib/systemd/system/sdx55-gnss.service" <<'UNIT'
+[Unit]
+Description=SDX55 GNSS: NMEA on /dev/gnss-sdx55
+After=sdx55-rfsd.service
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/bin/sdx55-gnss
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  cat > "$pkgdir/usr/lib/systemd/system/sdx55-sim.service" <<'UNIT'
+[Unit]
+Description=SDX55 SIM activation
+After=sdx55-rfsd.service
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/bin/sdx55-sim
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+}

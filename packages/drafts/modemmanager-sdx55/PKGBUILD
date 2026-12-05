@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: MIT
+# shellcheck shell=bash
+# shellcheck disable=SC2034,SC2154 # makepkg consumes metadata and supplies pkgdir/srcdir.
+#
+# DRAFT (swarm task V8, sw-nura-userspace, 2026-12-05) — not built into any
+# image. Patched ModemManager for the external SDX55 on MHI/QRTR: mhi_net data
+# ports, QMAP multiplexing on the single data channel so the 81voltd IMS
+# bearer and the internet bearer coexist, and Simple.disconnect only covering
+# its own bearers. Replaces extra/modemmanager 1.24.2; Nura pins
+# 1.25.95-git. Patches are the inner diffs of Nura's pmaports patches 0019,
+# 0086 and 0090 (0041 is APKBUILD-only and dropped)
+# (docs/research/nura-userspace-packaging.md).
+pkgname=modemmanager-sdx55
+pkgver=1.25.95_git20261005
+pkgrel=1
+pkgdesc="ModemManager patched for the OnePlus 8 Pro SDX55 modem on MHI/QRTR (draft)"
+arch=(aarch64)
+url="https://www.freedesktop.org/wiki/Software/ModemManager"
+license=(GPL-2.0-or-later LGPL-2.1-or-later) # pmaports 0019 APKBUILD
+depends=(dbus glib2 libmbim libqmi libgudev polkit ppp mobile-broadband-provider-info)
+makedepends=(meson gobject-introspection libmbim libqmi libgudev polkit
+             systemd bash-completion) # TODO(land): gtk-doc/vala if docs are built
+provides=(modemmanager="${pkgver%%_*}" libmm-glib="${pkgver%%_*}")
+conflicts=(modemmanager)
+options=(!check)
+
+_commit=7f0bf17ab518cd78925cf7e53cc0d5c42f88b41a # gitlab.freedesktop.org/mobile-broadband/ModemManager
+_nura=498f76983128d04bda7afde4b0954e427883ed0f    # darknagel/oneplus-instantnoodlep-nura-unofficial
+_nura_raw="https://raw.githubusercontent.com/darknagel/oneplus-instantnoodlep-nura-unofficial/$_nura"
+
+source=(
+  "https://gitlab.freedesktop.org/mobile-broadband/ModemManager/-/archive/$_commit/ModemManager-$_commit.tar.gz"
+  "$_nura_raw/pmaports-patches/0019-temp-modemmanager-fork-for-the-SDX55-on-MHI-and-QRTR.patch"
+  "$_nura_raw/pmaports-patches/0086-temp-modemmanager-multiplex-the-SDX55-data-channel-b.patch"
+  "$_nura_raw/pmaports-patches/0090-temp-modemmanager-keep-the-IMS-bearer-no-WDS-event-r.patch"
+)
+sha256sums=(
+  018b1d62ca4e2a05a903b706bd63e34663622594caf5384490c4900503aefc8c
+  1879a5049cd2a73479dd8f39b9959077ea9110dc645f04715db815be24530d97
+  68ee4851bdb803c71eefea7de1bcd4d76a2d928f69243d2b8a8b7a9147910550
+  241317bf78e3f546997e37fd16b09700364d3e1d1bce0dc6ff7e8e157e4bc74ca
+)
+builddir="$srcdir/ModemManager-$_commit"
+
+# extract_inner <pmaports-patch-in-srcdir> <inner "b/" path suffix> <out file>
+extract_inner() {
+  # The inner file is added by the outer patch, so its lines carry a leading
+  # "+" and the outer header (up to the first "@@") must be skipped.
+  awk -v suffix="$2" -v out="$3" '
+    /^diff --git / { keep = index($0, " b/" suffix) > 0; seen = 0; next }
+    keep && !seen { if ($0 ~ /^@@/) seen = 1; next }
+    keep { sub(/^\+/, ""); print > out }
+  ' "$1"
+}
+
+prepare() {
+  cd "$builddir"
+  extract_inner "$srcdir/0019-temp-modemmanager-fork-for-the-SDX55-on-MHI-and-QRTR.patch" \
+    "temp/modemmanager/0001-intel-XMM7360-fix-big-endian-handling-of-ASN-integer.patch" "$srcdir/mm-0001.patch"
+  extract_inner "$srcdir/0019-temp-modemmanager-fork-for-the-SDX55-on-MHI-and-QRTR.patch" \
+    "temp/modemmanager/0002-shared-qmi-do-not-abort-on-location-setup-after-unlock.patch" "$srcdir/mm-0002.patch"
+  extract_inner "$srcdir/0019-temp-modemmanager-fork-for-the-SDX55-on-MHI-and-QRTR.patch" \
+    "temp/modemmanager/0003-qcom-soc-support-mhi_net-data-ports.patch" "$srcdir/mm-0003.patch"
+  extract_inner "$srcdir/0086-temp-modemmanager-multiplex-the-SDX55-data-channel-b.patch" \
+    "temp/modemmanager/0004-bearer-qmi-multiplex-by-default-on-mhi_net-over-QRTR.patch" "$srcdir/mm-0004.patch"
+  extract_inner "$srcdir/0090-temp-modemmanager-keep-the-IMS-bearer-no-WDS-event-r.patch" \
+    "temp/modemmanager/0005-iface-modem-simple-disconnect-only-its-own-bearers.patch" "$srcdir/mm-0005.patch"
+  extract_inner "$srcdir/0090-temp-modemmanager-keep-the-IMS-bearer-no-WDS-event-r.patch" \
+    "temp/modemmanager/0006-bearer-qmi-do-not-ask-for-WDS-event-reports.patch" "$srcdir/mm-0006.patch"
+  local p
+  for p in "$srcdir"/mm-000*.patch; do
+    patch -Np1 -i "$p"
+  done
+}
+
+build() {
+  meson setup output "$builddir" \
+    --prefix=/usr --buildtype=release \
+    -Dsystemd_journal=false \
+    -Dpolkit=permissive \
+    -Dgtk_doc=false \
+    -Dvapi=false
+  meson compile -C output
+}
+
+package() {
+  DESTDIR="$pkgdir" meson install --no-rebuild -C output
+}
