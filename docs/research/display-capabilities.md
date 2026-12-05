@@ -325,11 +325,12 @@ fastboot boot boot-rgb101010.img      # RAM only
 adb shell dmesg | grep -i rgb101010
 ```
 
-Expect: no output on success (the controller is 6G v2.1.0 or later and the
-link accepts 30 bpp). `RGB101010 not supported on this DSI controller` in
-dmesg means the version gate in `M/` dsi_host.c:1733-1738 rejected it, and
-10-bit output is closed for this port. A warning containing `without widebus`
-means the version gate passed but DSC over 10 bpc needs the extra work the
+Expect: no output on success — the version gate passed and the link accepts
+30 bpp. Whether the picture is then correct is a separate question, because the
+DPU interface format is still `RGB888` (§1). `RGB101010 not supported on this
+DSI controller` in dmesg means the gate in `M/` dsi_host.c:1733-1738 rejected
+it, and 10-bit output is closed for this port. A warning containing `without
+widebus` means the gate passed but DSC over 10 bpc needs the extra work the
 comment describes.
 
 C6 — refresh-rate switching, present and absent.
