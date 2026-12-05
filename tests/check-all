@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Exercise discovery and the exit status in an isolated fixture.
+set -euo pipefail
+root=$(cd -- "${BASH_SOURCE[0]%/*}/.." && pwd)
+fixture=$(mktemp -d)
+trap 'rm -rf -- "$fixture"' EXIT
+
+cd -- "$fixture"
+mkdir -p scripts tests/nested packages/example/test
+cp "$root/scripts/check-all" scripts/
+git init -q
+git -c user.name=Fixture -c user.email=fixture \
+  -c commit.gpgsign=false commit --allow-empty -qm fixture
+for check in tests/pass tests/nested/check packages/example/test/all \
+  scripts/check-commit-emails scripts/trail-lite; do
+  printf '#!/bin/sh\nexit 0\n' >"$check"
+  chmod +x "$check"
+done
+printf 'fixture data\n' >tests/data.c
+
+scripts/check-all HEAD >output
+for check in tests/pass tests/nested/check packages/example/test/all \
+  scripts/check-commit-emails 'scripts/trail-lite lint'; do
+  grep -F "$check" output | grep -Eq '[[:space:]]PASS$'
+done
+if grep -Fq tests/data.c output; then
+  echo 'Fixture data unexpectedly ran' >&2
+  exit 1
+fi
+
+printf '#!/bin/sh\nexit 42\n' >tests/fail
+chmod +x tests/fail
+status=0
+scripts/check-all HEAD >output || status=$?
+test "$status" -eq 1
+grep -Eq '^tests/fail +FAIL \(42\)$' output
+grep -Eq '^scripts/trail-lite lint +PASS$' output
+printf '%s\n' 'ok - discovered tests, reported a planted failure, and continued'
+
+mkdir bin
+ln -s "$(command -v bash)" bin/bash
+status=0
+PATH="$fixture/bin" scripts/check-all HEAD >output 2>&1 || status=$?
+test "$status" -eq 2
+grep -Fq 'missing required tool: shellcheck' output
+printf '%s\n' 'ok - missing ShellCheck was named'

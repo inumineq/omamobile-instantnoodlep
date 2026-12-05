@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: MIT
+name: Host checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check-all:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: archlinux:latest
+      # Reap orphaned fixture writers and allow the encryption fixture
+      # to create its unprivileged user namespace.
+      options: --init --security-opt seccomp=unconfined --security-opt apparmor=unconfined
+    steps:
+      - name: Install host test dependencies
+        run: |
+          pacman-key --init
+          pacman -Syu --noconfirm --needed git gcc clang lld python shellcheck dtc cpio openssh patch gnupg diffutils
+          useradd --create-home checker
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run host checks
+        shell: bash
+        env:
+          CHECK_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          range=HEAD
+          if [[ -n "$CHECK_BASE" && "$CHECK_BASE" != 0000000000000000000000000000000000000000 ]]; then
+            range="$CHECK_BASE..HEAD"
+          fi
+          chown -R checker:checker "$GITHUB_WORKSPACE"
+          runuser -u checker -- scripts/check-all "$range"
