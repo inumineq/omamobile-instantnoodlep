@@ -13,10 +13,13 @@ while [[ ${1:-} == --* ]]; do
         --dry-run) dry_run=true; shift ;;
         --title)
             [[ -n ${2:-} ]] || usage
+            [[ ${2:-} != -* ]] || usage
             title=$2
             shift 2
             ;;
         --expected-head)
+            [[ -n ${2:-} ]] || usage
+            [[ ${2:-} != -* ]] || usage
             [[ ${2:-} =~ ^([[:xdigit:]]{40}|[[:xdigit:]]{64})$ ]] || usage
             expected_head=${2,,}
             shift 2
@@ -107,7 +110,7 @@ if $has_code; then
     [[ $(git diff --diff-filter=A --name-only "$base" "$head" -- "$review") == "$review" &&
         ( $mode == 100644 || $mode == 100755 ) ]] &&
         git show "$head:$review" | LC_ALL=C awk 'NF { found=1 } END { exit !found }' ||
-        die "code PR needs a nonempty new review file at $review"
+        die "code PR needs a nonempty new review file at $review; the PR ref is at $head and may be stale -- retry with --expected-head <SHA> to verify the exact head commit"
 fi
 
 git merge --quiet --squash "$head" || die 'squash failed. Resolve conflicts on the PR branch'
@@ -127,7 +130,7 @@ fi
 
 GIT_AUTHOR_NAME=$name GIT_AUTHOR_EMAIL=$email \
 GIT_COMMITTER_NAME=$name GIT_COMMITTER_EMAIL=$email \
-    git commit --quiet -m "$subject" -m "Landing-PR: #$pr"
+    git commit --quiet --cleanup=verbatim -m "$subject" -m "Landing-PR: #$pr"
 result=$(git rev-parse HEAD)
 if [[ -e $root/scripts/check-all ]]; then
     [[ -d scripts && ! -L scripts ]] || die 'candidate needs a scripts directory for check-all'
