@@ -6,12 +6,27 @@ export LC_ALL=C
 # Hash sorted release-relative names and stripped contents. Include names so
 # a relocated module or a changed set of module paths changes the digest.
 module_hash() (
-    cd -- "$1"
-    find . -type f -name '*.ko' -print0 | sort -z |
-        while IFS= read -r -d '' module; do
-            hash=$(llvm-strip --strip-debug -R .note.gnu.build-id -o - -- "$module" | sha256sum) || exit 1
-            printf '%s %s\0' "${hash%% *}" "$module"
-        done | sha256sum | cut -d ' ' -f1
+    CDPATH='' cd -- "$1" || exit 1
+    digest=$(
+        find . ! -type d -name '*.ko' -print0 | sort -z |
+            {
+                found=false
+                while IFS= read -r -d '' module; do
+                    if [[ ! -f $module || ! -r $module ]]; then
+                        printf 'Cannot read module: %s/%s\n' "$1" "$module" >&2
+                        exit 1
+                    fi
+                    hash=$(llvm-strip --strip-debug -R .note.gnu.build-id -o - -- "$module" | sha256sum) || exit 1
+                    printf '%s %s\0' "${hash%% *}" "$module"
+                    found=true
+                done
+                if ! "$found"; then
+                    printf 'No .ko files in module directory: %s\n' "$1" >&2
+                    exit 1
+                fi
+            } | sha256sum
+    ) || exit 1
+    printf '%s\n' "${digest%% *}"
 )
 
 if [[ $# == 2 && $1 == --module-hash ]]; then
@@ -24,8 +39,8 @@ if [[ $# != 4 ]]; then
     exit 2
 fi
 
-reference=$(module_hash "$3")
-candidate=$(module_hash "$4")
+reference=$(module_hash "$3") || exit 1
+candidate=$(module_hash "$4") || exit 1
 printf 'Stripped modules SHA-256: %s reference, %s candidate\n' "$reference" "$candidate"
 
 status=0
@@ -44,8 +59,11 @@ def normalize(build):
     for name in ("vmlinux", "arch/arm64/kernel/vdso/vdso.so",
                  "arch/arm64/kernel/vdso32/vdso.so"):
         elf = build / name
-        if name.endswith("vdso32/vdso.so") and not elf.exists():
-            continue
+        if name.endswith("vdso32/vdso.so"):
+            try:
+                elf.lstat()
+            except FileNotFoundError:
+                continue
         notes = subprocess.check_output(["llvm-readelf", "-n", elf], text=True)
         match = re.search(r"Build ID: ([0-9a-f]+)", notes)
         if not match:

@@ -43,6 +43,28 @@ args=("$work/reference" "$work/candidate" "$work/reference/modules" "$work/candi
 grep -Fx 'Image after masking GNU build IDs: equal' "$work/match"
 grep -E '^Raw Image: [1-9][0-9]* differing bytes' "$work/match"
 
+mkdir -- "$work/empty"
+for directory in "$work/missing" "$work/empty"; do
+    if "$compare" "${args[@]:0:2}" "$directory" "$directory" > "$work/invalid" 2>&1; then
+        echo "not ok - invalid module directories accepted: $directory" >&2
+        exit 1
+    fi
+    if "$compare" --module-hash "$directory" > "$work/hash" 2> "$work/error"; then
+        echo "not ok - invalid module directory produced a digest: $directory" >&2
+        exit 1
+    fi
+    test ! -s "$work/hash"
+done
+grep -F 'No .ko files in module directory:' "$work/invalid"
+
+ln -s missing.ko "$work/candidate/modules/unreadable.ko"
+if "$compare" "${args[@]}" > "$work/unreadable" 2>&1; then
+    echo 'not ok - unreadable candidate module accepted' >&2
+    exit 1
+fi
+grep -F 'Cannot read module:' "$work/unreadable"
+rm -- "$work/candidate/modules/unreadable.ko"
+
 mv "$work/candidate/modules/"{fixture,renamed}.ko
 if "$compare" "${args[@]}" > "$work/moved" 2>&1; then
     echo 'not ok - renamed module accepted' >&2
