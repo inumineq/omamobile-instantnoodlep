@@ -11,7 +11,8 @@
   supplies `makepkg`, `repo-add`, `repo-remove`, and `bsdtar`. Run the
   tests under an ordinary user as in `.github/workflows/check.yml`. For
   Docker, the workflow uses `--init` to reap the power baseline fixture’s
-  background writers and enables the encryption fixture’s user namespace.
+  background writers and enables the encryption fixture’s user namespace
+  on the disposable GitHub runner.
 - [V] A failed test exits the runner with status 1 after the summary. A
   missing required tool is named before any test runs and exits with status
   2. Run `tests/check-all` to exercise both paths in a fixture.
