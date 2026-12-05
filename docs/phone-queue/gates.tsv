@@ -1,0 +1,352 @@
+id	file	needs-phone	needs-owner	status	evidence
+A0	device/instantnoodlep/ALERT-SLIDER-PLAN.md	yes	yes	open	L116
+A1	device/instantnoodlep/ALERT-SLIDER-PLAN.md	yes	no	open	L117
+A2	device/instantnoodlep/ALERT-SLIDER-PLAN.md	yes	no	open	L118
+A3	device/instantnoodlep/ALERT-SLIDER-PLAN.md	yes	no	open	L119
+A4	device/instantnoodlep/ALERT-SLIDER-PLAN.md	yes	no	open	L120
+A5	device/instantnoodlep/ALERT-SLIDER-PLAN.md	yes	no	open	L121
+O0	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L215
+O1	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L216
+O2	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L217
+O3	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L218
+O4	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L219
+O5	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L220
+O6	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L221
+O7	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L222
+G1	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L256
+R1	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	done	L257 [V: NOTES.md 2026-11-16 R1 consequence]
+R2	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L258
+R3	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L259
+R4	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L260
+R5	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L261
+R6	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L262
+R7	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L263
+G0	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L509
+G1	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L510 [V: NOTES.md 2026-11-16 R1 consequence]
+G2	device/instantnoodlep/AUDIO-M5-PLAN.md	no	no	open	L511
+G3	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L512 [V: `remoteproc_core.c:1315`]
+G4	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L513 [V: `qcom_common.c:561`]
+G5	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L514 [V: `apr.c:692-698`]
+G6	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L515
+G7	device/instantnoodlep/AUDIO-M5-PLAN.md	yes	no	open	L516
+B0	device/instantnoodlep/BRINGUP-M1b-PLAN.md	yes	no	open	L153
+B1	device/instantnoodlep/BRINGUP-M1b-PLAN.md	yes	no	open	L164
+B2	device/instantnoodlep/BRINGUP-M1b-PLAN.md	yes	yes	open	L180
+B3	device/instantnoodlep/BRINGUP-M1b-PLAN.md	yes	no	open	L202
+B4	device/instantnoodlep/BRINGUP-M1b-PLAN.md	yes	no	open	L211
+B5	device/instantnoodlep/BRINGUP-M1b-PLAN.md	yes	yes	open	L221
+P0	device/instantnoodlep/BRINGUP-M1-PLAN.md	yes	no	open	L405
+P1	device/instantnoodlep/BRINGUP-M1-PLAN.md	no	no	open	L406
+P2	device/instantnoodlep/BRINGUP-M1-PLAN.md	yes	no	open	L407
+P3	device/instantnoodlep/BRINGUP-M1-PLAN.md	no	no	open	L408
+P4	device/instantnoodlep/BRINGUP-M1-PLAN.md	yes	no	open	L409
+P5	device/instantnoodlep/BRINGUP-M1-PLAN.md	yes	no	open	L410
+R1	device/instantnoodlep/BRINGUP-M1-PLAN.md	yes	no	open	L411
+R2	device/instantnoodlep/BRINGUP-M1-PLAN.md	yes	no	open	L412
+R3	device/instantnoodlep/BRINGUP-M1-PLAN.md	no	no	open	L413
+R4	device/instantnoodlep/BRINGUP-M1-PLAN.md	yes	no	open	L414
+R5	device/instantnoodlep/BRINGUP-M1-PLAN.md	yes	no	open	L415
+R6	device/instantnoodlep/BRINGUP-M1-PLAN.md	yes	no	open	L416 [V: U/device/flame/BRINGUP-M1.md:197-201]
+R7	device/instantnoodlep/BRINGUP-M1-PLAN.md	yes	no	open	L417
+O0	device/instantnoodlep/CAMERA-PLAN.md	yes	no	open	L199
+O1	device/instantnoodlep/CAMERA-PLAN.md	yes	no	open	L200
+O2	device/instantnoodlep/CAMERA-PLAN.md	yes	no	open	L201
+O3	device/instantnoodlep/CAMERA-PLAN.md	yes	no	open	L202
+O4	device/instantnoodlep/CAMERA-PLAN.md	yes	no	open	L203
+O5	device/instantnoodlep/CAMERA-PLAN.md	yes	no	open	L204
+R0	device/instantnoodlep/CAMERA-PLAN.md	yes	no	open	L215
+R1	device/instantnoodlep/CAMERA-PLAN.md	yes	no	open	L216
+R2	device/instantnoodlep/CAMERA-PLAN.md	yes	yes	open	L217
+R3	device/instantnoodlep/CAMERA-PLAN.md	yes	yes	open	L218
+R4	device/instantnoodlep/CAMERA-PLAN.md	yes	no	open	L219
+R5	device/instantnoodlep/CAMERA-PLAN.md	yes	no	open	L220
+R6	device/instantnoodlep/CAMERA-PLAN.md	yes	yes	open	L221
+AMS678	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L99 [V: D patch 0002, backlight ops at patch lines 396-445]
+K2	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L100
+K2	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L109 [V: C:51-58; DTS-PORT-PLAN I4]
+M3	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L110 [V: C-pin panel-samsung-amb655x.c:170-172]
+K2	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L120 [V: DTS-PORT-PLAN §4]
+K2	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L129 [V: DTS-PORT-PLAN §2.1 C:170-173, §2.3 gpu/gmu rows; C:591-609]
+O0	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L197
+O1	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L198
+O2	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L199
+O3	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L200
+O4	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L201
+O5	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L202
+O6	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L203
+O7	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L204
+G1	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L238
+R1	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L239
+R2	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L240
+R3	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L241
+R4	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L242
+R5	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L243
+R6	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L244
+R7	device/instantnoodlep/DISPLAY-M3-PLAN.md	yes	no	open	L245
+D0	device/instantnoodlep/DTBO-PLAN.md	yes	no	open	L67
+D1	device/instantnoodlep/DTBO-PLAN.md	yes	yes	open	L68
+D2	device/instantnoodlep/DTBO-PLAN.md	yes	no	open	L69
+D3	device/instantnoodlep/DTBO-PLAN.md	yes	no	open	L70
+D4	device/instantnoodlep/DTBO-PLAN.md	yes	no	open	L71
+D5	device/instantnoodlep/DTBO-PLAN.md	yes	no	open	L72
+PM8009	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L103
+PM8150	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L104
+PM8150	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L121
+D0	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L341
+D1	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L342
+D2	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L343
+D3	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L344
+D4	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L345
+D5	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L346
+D6	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L347
+D7	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L348
+D8	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L349
+D9	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L350
+D4	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L352
+D6	device/instantnoodlep/DTS-PORT-PLAN.md	no	no	open	L379 [V: M1 plan:216-237]
+D7	device/instantnoodlep/DTS-PORT-PLAN.md	no	no	open	L379 [V: M1 plan:216-237]
+I1	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L396 [V: M1 plan:158-167,196-237]
+I2	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L397 [V: coordinator review, `docs/research/sm8250-dts-gap.md`:27-29; M1 plan:372-378]
+I3	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L398 [V: M1 plan:196-237]
+I4	device/instantnoodlep/DTS-PORT-PLAN.md	no	no	open	L399 [V: coordinator review:18-22; C:51-58,662-663]
+I5	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L400 [V: abl-boot-flow review:19-26; U/L S:2028-2042; C:41-43,955-968]
+I6	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L401
+I7	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L402
+I8	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L403 [V: M1 plan:260-264; L S:6142-6147]
+I9	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L404 [V: C/Q/pm8150b.dtsi:109-127 versus L Q/pm8150b.dtsi:109-160]
+I10	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L405
+I11	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	done	L406 [V: M1 plan:385-386; `docs/research/sm8250-dts-gap.md`:152-156]
+I12	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L407 [V: `docs/research/sm8250-dts-gap.md`:160-164]
+I13	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L408 [V: C:254-272,681-726]
+I14	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L409 [V: C/Q/pm8150b.dtsi:109-127; L Q/pm8150b.dtsi:109-160]
+I15	device/instantnoodlep/DTS-PORT-PLAN.md	yes	no	open	L410 [V: `docs/research/abl-boot-flow.md`:157-160; Q/ listings at the pins]
+SDM845	device/instantnoodlep/DUAL-USE-PLAN.md	yes	no	done	L31 [V]
+SC7280	device/instantnoodlep/DUAL-USE-PLAN.md	yes	no	open	L32 [V]
+SC8280	device/instantnoodlep/DUAL-USE-PLAN.md	yes	no	open	L33 [V]
+SM8250	device/instantnoodlep/DUAL-USE-PLAN.md	yes	no	open	L34 [V]
+F0	device/instantnoodlep/FIRMWARE-PLAN.md	yes	no	open	L141
+F1	device/instantnoodlep/FIRMWARE-PLAN.md	yes	no	open	L142
+F2	device/instantnoodlep/FIRMWARE-PLAN.md	yes	no	open	L143
+F3	device/instantnoodlep/FIRMWARE-PLAN.md	yes	no	open	L144
+F4	device/instantnoodlep/FIRMWARE-PLAN.md	yes	no	open	L145
+F5	device/instantnoodlep/FIRMWARE-PLAN.md	yes	no	open	L146
+F6	device/instantnoodlep/FIRMWARE-PLAN.md	yes	no	open	L147
+O0	device/instantnoodlep/GNSS-M5-PLAN.md	yes	no	open	L150
+O1	device/instantnoodlep/GNSS-M5-PLAN.md	yes	no	open	L151
+O2	device/instantnoodlep/GNSS-M5-PLAN.md	yes	no	open	L152
+O3	device/instantnoodlep/GNSS-M5-PLAN.md	yes	no	open	L153
+O4	device/instantnoodlep/GNSS-M5-PLAN.md	yes	no	open	L154
+O5	device/instantnoodlep/GNSS-M5-PLAN.md	yes	no	open	L155
+O6	device/instantnoodlep/GNSS-M5-PLAN.md	yes	no	open	L156
+G1	device/instantnoodlep/GNSS-M5-PLAN.md	yes	no	open	L166
+R1	device/instantnoodlep/GNSS-M5-PLAN.md	yes	no	open	L167
+R2	device/instantnoodlep/GNSS-M5-PLAN.md	yes	no	open	L168
+R3	device/instantnoodlep/GNSS-M5-PLAN.md	yes	no	open	L169
+R4	device/instantnoodlep/GNSS-M5-PLAN.md	yes	no	open	L170
+R5	device/instantnoodlep/GNSS-M5-PLAN.md	yes	no	open	L171
+R6	device/instantnoodlep/GNSS-M5-PLAN.md	yes	no	open	L172
+G2	device/instantnoodlep/GNSS-M5-PLAN.md	yes	no	open	L181
+G3	device/instantnoodlep/GNSS-M5-PLAN.md	yes	no	open	L182
+G4	device/instantnoodlep/GNSS-M5-PLAN.md	yes	no	open	L183
+G5	device/instantnoodlep/GNSS-M5-PLAN.md	yes	no	open	L184
+O0	device/instantnoodlep/MISC-HW-PLAN.md	yes	no	open	L132
+O1	device/instantnoodlep/MISC-HW-PLAN.md	yes	no	open	L133
+O2	device/instantnoodlep/MISC-HW-PLAN.md	no	no	open	L134
+R0	device/instantnoodlep/MISC-HW-PLAN.md	yes	yes	open	L135
+R1	device/instantnoodlep/MISC-HW-PLAN.md	yes	no	open	L136
+R2	device/instantnoodlep/MISC-HW-PLAN.md	yes	no	open	L137
+R3	device/instantnoodlep/MISC-HW-PLAN.md	yes	no	open	L138
+R4	device/instantnoodlep/MISC-HW-PLAN.md	yes	no	open	L139
+R5	device/instantnoodlep/MISC-HW-PLAN.md	yes	no	open	L140
+R6	device/instantnoodlep/MISC-HW-PLAN.md	yes	no	open	L141
+O0	device/instantnoodlep/MODEM-M5-PLAN.md	yes	no	open	L165
+O1	device/instantnoodlep/MODEM-M5-PLAN.md	yes	no	open	L166
+O2	device/instantnoodlep/MODEM-M5-PLAN.md	yes	no	open	L167
+O3	device/instantnoodlep/MODEM-M5-PLAN.md	yes	no	open	L168
+O4	device/instantnoodlep/MODEM-M5-PLAN.md	yes	no	open	L169
+O5	device/instantnoodlep/MODEM-M5-PLAN.md	yes	no	open	L170
+O6	device/instantnoodlep/MODEM-M5-PLAN.md	yes	no	open	L171
+O7	device/instantnoodlep/MODEM-M5-PLAN.md	yes	no	open	L172
+G1	device/instantnoodlep/MODEM-M5-PLAN.md	yes	no	open	L182 [V: docs/agents/state.md:29-37]
+R1	device/instantnoodlep/MODEM-M5-PLAN.md	yes	no	open	L183
+R2	device/instantnoodlep/MODEM-M5-PLAN.md	yes	no	open	L184
+R3	device/instantnoodlep/MODEM-M5-PLAN.md	yes	no	open	L185
+R4	device/instantnoodlep/MODEM-M5-PLAN.md	yes	no	open	L186
+R5	device/instantnoodlep/MODEM-M5-PLAN.md	yes	no	open	L187
+R6	device/instantnoodlep/MODEM-M5-PLAN.md	yes	no	open	L188
+R7	device/instantnoodlep/MODEM-M5-PLAN.md	yes	no	open	L189
+R8	device/instantnoodlep/MODEM-M5-PLAN.md	yes	no	open	L190
+B1	device/instantnoodlep/PM-PLAN.md	yes	no	open	L171
+B2	device/instantnoodlep/PM-PLAN.md	yes	yes	open	L172
+B3	device/instantnoodlep/PM-PLAN.md	yes	no	open	L173
+G0	device/instantnoodlep/PM-PLAN.md	yes	no	open	L184
+G1	device/instantnoodlep/PM-PLAN.md	yes	no	open	L185
+G2	device/instantnoodlep/PM-PLAN.md	yes	yes	open	L186
+G3	device/instantnoodlep/PM-PLAN.md	yes	no	open	L187
+G4	device/instantnoodlep/PM-PLAN.md	yes	yes	open	L188
+G5	device/instantnoodlep/PM-PLAN.md	yes	no	open	L189
+PM8150	device/instantnoodlep/POWER-M5-PLAN.md	yes	no	open	L76 [V: L/Documentation/devicetree/bindings/power/supply listing; L/drivers/power/supply/qcom_smbx.c:1036-1039]
+PM8150	device/instantnoodlep/POWER-M5-PLAN.md	yes	no	open	L109 [V: L/pm8150b.dtsi:61-98]
+M5	device/instantnoodlep/POWER-M5-PLAN.md	yes	no	open	L156
+O0	device/instantnoodlep/POWER-M5-PLAN.md	yes	no	open	L214
+O1	device/instantnoodlep/POWER-M5-PLAN.md	yes	no	open	L215
+O2	device/instantnoodlep/POWER-M5-PLAN.md	yes	no	open	L216
+O3	device/instantnoodlep/POWER-M5-PLAN.md	yes	no	open	L217
+O4	device/instantnoodlep/POWER-M5-PLAN.md	yes	no	open	L218
+O5	device/instantnoodlep/POWER-M5-PLAN.md	yes	no	open	L219
+O6	device/instantnoodlep/POWER-M5-PLAN.md	yes	no	open	L220
+O7	device/instantnoodlep/POWER-M5-PLAN.md	yes	no	open	L221
+G1	device/instantnoodlep/POWER-M5-PLAN.md	yes	no	open	L247
+R1	device/instantnoodlep/POWER-M5-PLAN.md	yes	no	open	L248
+R2	device/instantnoodlep/POWER-M5-PLAN.md	yes	no	open	L249
+R3	device/instantnoodlep/POWER-M5-PLAN.md	yes	no	open	L250
+R4	device/instantnoodlep/POWER-M5-PLAN.md	yes	yes	open	L251
+R5	device/instantnoodlep/POWER-M5-PLAN.md	yes	no	open	L252
+R6	device/instantnoodlep/POWER-M5-PLAN.md	yes	no	open	L253 [V: NOTES B4 precedent]
+R7	device/instantnoodlep/POWER-M5-PLAN.md	yes	no	open	L254
+T1	device/instantnoodlep/RTC-OFFSET-PLAN.md	yes	no	open	L90
+T2	device/instantnoodlep/RTC-OFFSET-PLAN.md	yes	no	open	L91
+T3	device/instantnoodlep/RTC-OFFSET-PLAN.md	yes	no	open	L92
+T4	device/instantnoodlep/RTC-OFFSET-PLAN.md	yes	no	open	L93
+T5	device/instantnoodlep/RTC-OFFSET-PLAN.md	yes	no	open	L94
+T6	device/instantnoodlep/RTC-OFFSET-PLAN.md	yes	no	open	L95
+K2	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	no	open	L89 [V: DTS-PORT-PLAN §3.2 item 12]
+M5	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	no	open	L97
+AW8697	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	no	open	L103 [V: E:11693-11702]
+K2	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	no	open	L107
+O0	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	no	open	L169
+O1	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	no	open	L170
+O2	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	no	open	L171
+O3	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	no	open	L172
+O4	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	no	open	L173
+O5	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	no	open	L174
+O6	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	no	open	L175
+O7	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	no	open	L176
+G1	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	no	open	L204 [V: NOTES.md 2026-11-17 B5]
+R1	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	no	open	L205 [V: NOTES.md 2026-11-17, usb0 172.16.42.1]
+R2	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	no	open	L206
+R3	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	yes	open	L207 [V: D/docs/sensors.md]
+R4	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	no	open	L208
+R5	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	no	open	L209
+R6	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	no	open	L210
+R7	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	no	open	L211
+R8	device/instantnoodlep/SENSORS-M5-PLAN.md	yes	no	open	L212
+I1	device/instantnoodlep/STORAGE-M2-PLAN.md	yes	no	open	L571
+I2	device/instantnoodlep/STORAGE-M2-PLAN.md	yes	no	open	L572
+I3	device/instantnoodlep/STORAGE-M2-PLAN.md	yes	no	open	L573
+I4	device/instantnoodlep/STORAGE-M2-PLAN.md	yes	no	open	L574 [V: U/device/enchilada/NOTES.md:202]
+I5	device/instantnoodlep/STORAGE-M2-PLAN.md	yes	no	open	L575
+I6	device/instantnoodlep/STORAGE-M2-PLAN.md	yes	no	open	L576 [V: U/device/enchilada/NOTES.md:187-189]
+I7	device/instantnoodlep/STORAGE-M2-PLAN.md	yes	no	open	L577
+I8	device/instantnoodlep/STORAGE-M2-PLAN.md	yes	no	open	L578 [V: `docs/research/vbmeta-avb.md` §5]
+I9	device/instantnoodlep/STORAGE-M2-PLAN.md	yes	no	open	L579
+I10	device/instantnoodlep/STORAGE-M2-PLAN.md	yes	no	open	L580
+T0	device/instantnoodlep/TYPEC-DP-PLAN.md	yes	no	open	L163
+T1	device/instantnoodlep/TYPEC-DP-PLAN.md	yes	no	open	L164
+T2	device/instantnoodlep/TYPEC-DP-PLAN.md	yes	no	open	L165
+T3	device/instantnoodlep/TYPEC-DP-PLAN.md	yes	no	open	L166
+T4	device/instantnoodlep/TYPEC-DP-PLAN.md	yes	no	open	L167
+T5	device/instantnoodlep/TYPEC-DP-PLAN.md	yes	no	open	L168
+T7	device/instantnoodlep/TYPEC-DP-PLAN.md	yes	yes	done	L246 [V: build inputs, sizes and SHA-256 manifest in [recovery research]
+QUP7	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L53 [V: C:970-976; K/sm8250.dtsi:5352-5357, 5565-5569]
+PM8009	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L61 [V: C:284-298]
+W1	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L155
+W2	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L156
+W4	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L157
+W5	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L158
+P0	device/instantnoodlep/WIFI-BT-M5-PLAN.md	no	no	open	L178
+P1	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L179
+P2	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L180
+P3	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L181
+G1	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L192
+R1	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L193
+R2a	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L194 [V: format K/drivers/pci/controller/dwc/pcie-designware.c:812]
+R2b	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L195 [V: format qmi.c:2276; values from P's board name, I-M5-7]
+R2c	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L196
+R3	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L197
+R4	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L198
+R5	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	yes	open	L199
+R6	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	done	L200 [V: format btqca.c:74; ROM 0x0200 per public log, I-M5-8]
+R7	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L201
+R1	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L215 [V]
+R2a	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L216 [V]
+R2b	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L217 [V]
+R4	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L218 [V]
+R6	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L219 [V]
+R2c	device/instantnoodlep/WIFI-BT-M5-PLAN.md	yes	no	open	L220
+R0	docs/runbooks/DAILY-K3-RUNBOOK.md	yes	no	open	L30
+R1	docs/runbooks/DAILY-K3-RUNBOOK.md	yes	yes	open	L40
+R2	docs/runbooks/DAILY-K3-RUNBOOK.md	yes	yes	open	L46
+R3	docs/runbooks/DAILY-K3-RUNBOOK.md	yes	yes	open	L46
+R4	docs/runbooks/DAILY-K3-RUNBOOK.md	yes	yes	open	L46
+R5	docs/runbooks/DAILY-K3-RUNBOOK.md	yes	yes	open	L46
+R6	docs/runbooks/DAILY-K3-RUNBOOK.md	yes	yes	open	L46
+R7	docs/runbooks/DAILY-K3-RUNBOOK.md	yes	yes	open	L46
+R9	docs/runbooks/DAILY-K3-RUNBOOK.md	yes	no	done	L58 [V]
+F0	docs/runbooks/DAILY-K3-RUNBOOK.md	no	no	open	L86
+F1	docs/runbooks/DAILY-K3-RUNBOOK.md	yes	no	open	L87
+F2	docs/runbooks/DAILY-K3-RUNBOOK.md	yes	yes	open	L88
+F3	docs/runbooks/DAILY-K3-RUNBOOK.md	yes	no	open	L89
+F4	docs/runbooks/DAILY-K3-RUNBOOK.md	yes	yes	open	L90
+F5	docs/runbooks/DAILY-K3-RUNBOOK.md	yes	yes	open	L91
+F6	docs/runbooks/DAILY-K3-RUNBOOK.md	yes	no	open	L92
+F7	docs/runbooks/DAILY-K3-RUNBOOK.md	yes	yes	open	L93
+P0	docs/runbooks/M1-RAM-RUNBOOK.md	yes	no	open	L75
+P1	docs/runbooks/M1-RAM-RUNBOOK.md	no	no	open	L89
+P2	docs/runbooks/M1-RAM-RUNBOOK.md	no	no	open	L114
+P3	docs/runbooks/M1-RAM-RUNBOOK.md	no	no	open	L142
+P4	docs/runbooks/M1-RAM-RUNBOOK.md	no	no	open	L161
+P5	docs/runbooks/M1-RAM-RUNBOOK.md	yes	no	open	L173
+R1	docs/runbooks/M1-RAM-RUNBOOK.md	yes	no	open	L194 [V 2026-11-16]
+R2	docs/runbooks/M1-RAM-RUNBOOK.md	yes	no	open	L219
+R3	docs/runbooks/M1-RAM-RUNBOOK.md	yes	no	open	L243
+R4	docs/runbooks/M1-RAM-RUNBOOK.md	yes	no	open	L263
+R5	docs/runbooks/M1-RAM-RUNBOOK.md	yes	no	open	L297
+R6	docs/runbooks/M1-RAM-RUNBOOK.md	yes	no	open	L315
+R7	docs/runbooks/M1-RAM-RUNBOOK.md	yes	no	open	L341
+P0.1	docs/runbooks/MORNING-PKG-RUNBOOK.md	yes	no	open	L75
+P0.2	docs/runbooks/MORNING-PKG-RUNBOOK.md	yes	no	open	L76
+P0.3	docs/runbooks/MORNING-PKG-RUNBOOK.md	yes	no	open	L77
+P1	docs/runbooks/MORNING-PKG-RUNBOOK.md	yes	yes	open	L78
+P2	docs/runbooks/MORNING-PKG-RUNBOOK.md	yes	yes	open	L79
+P3	docs/runbooks/MORNING-PKG-RUNBOOK.md	yes	no	open	L80
+P4	docs/runbooks/MORNING-PKG-RUNBOOK.md	yes	yes	open	L81
+V1	docs/runbooks/MORNING-PKG-RUNBOOK.md	yes	no	open	L92
+V2	docs/runbooks/MORNING-PKG-RUNBOOK.md	yes	no	open	L93 [V: patch 0004 falls back when the file is absent]
+V2b	docs/runbooks/MORNING-PKG-RUNBOOK.md	yes	yes	open	L94 [V: SHELL-UX-PLAN "Safe-inset follow-up" step 3 rollback]
+V3	docs/runbooks/MORNING-PKG-RUNBOOK.md	yes	no	open	L95 [V: package README]
+V4	docs/runbooks/MORNING-PKG-RUNBOOK.md	yes	no	open	L96
+V5	docs/runbooks/MORNING-PKG-RUNBOOK.md	yes	no	open	L97
+R1	docs/runbooks/MORNING-PKG-RUNBOOK.md	yes	no	open	L103
+R2	docs/runbooks/MORNING-PKG-RUNBOOK.md	yes	no	open	L104
+R3	docs/runbooks/MORNING-PKG-RUNBOOK.md	yes	yes	open	L105
+R4	docs/runbooks/MORNING-PKG-RUNBOOK.md	yes	no	open	L106
+R1	docs/runbooks/RESTORE-ASSETS.md	yes	no	open	L28 [V: 13.1 format, scouting §1.1; I: which   of the two properties carries it]
+R2	docs/runbooks/RESTORE-ASSETS.md	yes	no	open	L51 [V scouting §1.2]
+R3	docs/runbooks/RESTORE-ASSETS.md	yes	no	open	L104 [V scouting §1.4; I: harvested from OnePlus metadata]
+R4	docs/runbooks/RESTORE-ASSETS.md	no	no	open	L137 [V LineageOS template, scouting §1.5]
+R5	docs/runbooks/RESTORE-ASSETS.md	yes	no	open	L186 [V: 8 Pro EU   is `IN11BA`, scouting §3.1]
+R6	docs/runbooks/RESTORE-ASSETS.md	yes	no	open	L227
+P2	docs/runbooks/SLIM-FEAT-RUNBOOK.md	yes	yes	open	L96
+L1	docs/runbooks/STAGE-0-RUNBOOK.md	yes	no	open	L50
+L2	docs/runbooks/STAGE-0-RUNBOOK.md	no	no	open	L69
+A1	docs/runbooks/STAGE-0-RUNBOOK.md	yes	no	open	L84
+A2	docs/runbooks/STAGE-0-RUNBOOK.md	yes	no	open	L98
+A3	docs/runbooks/STAGE-0-RUNBOOK.md	yes	no	open	L115
+A3b	docs/runbooks/STAGE-0-RUNBOOK.md	no	no	open	L139 [V scouting §1.1]
+A4	docs/runbooks/STAGE-0-RUNBOOK.md	yes	no	open	L195
+A5	docs/runbooks/STAGE-0-RUNBOOK.md	yes	no	open	L205
+A6	docs/runbooks/STAGE-0-RUNBOOK.md	yes	no	done	L222 [V: r4-stock-images.md §3]
+B1	docs/runbooks/STAGE-0-RUNBOOK.md	yes	no	open	L247
+B2	docs/runbooks/STAGE-0-RUNBOOK.md	yes	no	open	L260 [V 2026-11-16]
+B3	docs/runbooks/STAGE-0-RUNBOOK.md	yes	no	open	L283 [V 2026-11-16]
+B4	docs/runbooks/STAGE-0-RUNBOOK.md	yes	no	open	L310 [V: AOSP `fastboot/device/variables.cpp` `GetSnapshotUpdateStatus`   returns `snapshotted`, `merging` or `none` from the boot control HAL.]
+C1	docs/runbooks/STAGE-0-RUNBOOK.md	yes	no	open	L397
+C2	docs/runbooks/STAGE-0-RUNBOOK.md	yes	no	open	L407 [V: LineageOS install   guide for instantnoodlep uses `fastboot oem unlock`.]
+C3	docs/runbooks/STAGE-0-RUNBOOK.md	yes	no	open	L425
+D1	docs/runbooks/STAGE-0-RUNBOOK.md	no	no	open	L445
+D2	docs/runbooks/STAGE-0-RUNBOOK.md	yes	no	open	L461
+D3	docs/runbooks/STAGE-0-RUNBOOK.md	yes	no	open	L482
+D4	docs/runbooks/STAGE-0-RUNBOOK.md	yes	no	done	L503 [V scouting §3.2]
+D5	docs/runbooks/STAGE-0-RUNBOOK.md	no	no	done	L617 [V `linux-msm/qbootctl` `gpt-utils.h:65-69`,   `AB_FLAG_OFFSET` = attribute byte 6; I on the unit]
+D6	docs/runbooks/STAGE-0-RUNBOOK.md	yes	no	open	L671

@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Host test for scripts/phone-gates and docs/phone-queue. No phone, no network.
+#
+# Part 1 runs the lint against the real repo (must pass) and checks the
+# queue's safety invariant: every entry is RAM boot / read-only unless it
+# carries an explicit owner flash gate with owner-present: yes.
+#
+# Part 2 builds a throwaway fixture repo and proves the lint fails on each
+# planted defect: a queue entry missing a section, a flash command without a
+# flash gate, a flash gate without the owner present, a stale gates.tsv
+# (documents changed, table not regenerated), a result pointing at no queue
+# entry, and a private token (MAC, assembled at run time) in a queue file.
+set -eu
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+TOOL=$ROOT/scripts/phone-gates
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+fail() { echo "not ok - $*" >&2; exit 1; }
+ok() { echo "ok - $*"; }
+
+expect_fail() { # expect_fail <description> <command...>
+  local desc=$1; shift
+  if "$@" >/dev/null 2>&1; then fail "$desc: lint unexpectedly passed"
+  else ok "$desc: lint failed as required"; fi
+}
+
+# ---------------------------------------------------------------- part 1
+[ -x "$TOOL" ] || fail "scripts/phone-gates is not executable"
+"$TOOL" lint >/dev/null || fail "lint fails on the real repo"
+ok "lint passes on the real repo"
+
+n=$("$TOOL" count | awk '/^gates total:/ {print $3}')
+rows=$(($(wc -l < "$ROOT/docs/phone-queue/gates.tsv") - 1))
+[ "$n" = "$rows" ] || fail "count says $n gates, gates.tsv has $rows rows"
+ok "count agrees with gates.tsv ($rows gates)"
+
+"$TOOL" count | grep -q '^open phone-gated:' || fail "count prints no open phone-gated line"
+ok "count prints the open phone-gated steps"
+
+q=$ROOT/docs/phone-queue
+entries=$(ls "$q"/[0-9][0-9][0-9]-*.md | wc -l)
+[ "$entries" -ge 40 ] || fail "only $entries queue entries seeded (expected the PLAN S1-S3 + #208 G1/G2 + audit 01-05 tables)"
+ok "$entries queue entries seeded"
+
+flash=$(grep -l '^- flash-gate: yes:' "$q"/[0-9][0-9][0-9]-*.md | wc -l)
+[ "$flash" -ge 1 ] || fail "no flash-gated entry: the owner flash gate path is untested"
+for f in $(grep -l '^- flash-gate: yes:' "$q"/[0-9][0-9][0-9]-*.md); do
+  grep -q '^- owner-present: yes' "$f" || fail "$(basename "$f"): flash-gate yes without owner-present yes"
+  grep -q '^## Rollback' "$f" || fail "$(basename "$f"): flash-gated entry without a Rollback section"
+done
+ok "all $flash flash-gated entries carry owner-present: yes and a rollback"
+
+# every entry is RAM/read-only unless flash-gated: no dangerous command in any
+# Commands block of a non-flash-gated entry
+for f in "$q"/[0-9][0-9][0-9]-*.md; do
+  grep -q '^- flash-gate: yes:' "$f" && continue
+  if awk '/^## Commands[ ]*$/ {f=1;next} /^#{1,6}[ ]/ {f=0} f && /^```/ {b=!b;next} f && b' "$f" \
+     | grep -qE 'fastboot[[:space:]]+(flash|erase|oem|set_active|flashing|snapshot-update)|--set-active|of=/dev/(sd|mmcblk|block|ufs)'; then
+    fail "$(basename "$f"): flash/wipe command in Commands without a flash gate"
+  fi
+done
+ok "every non-flash-gated entry's Commands are RAM boot / read-only"
+
+# ---------------------------------------------------------------- part 2
+F=$T/fixture
+mkdir -p "$F/docs/phone-queue/results" "$F/device/instantnoodlep" "$F/docs/runbooks" "$F/scripts"
+cp "$TOOL" "$F/scripts/phone-gates"
+chmod +x "$F/scripts/phone-gates"
+
+cat > "$F/device/instantnoodlep/X-PLAN.md" <<'EOF'
+<!-- SPDX-License-Identifier: MIT -->
+# X-PLAN fixture
+
+| Step | Command | Expect | Stop | Rollback |
+| --- | --- | --- | --- | --- |
+| G0: identify | `adb shell uname -r` | daily release | wrong kernel | read-only |
+| G1: owner boot | `fastboot boot img` (owner go) | boots to ssh root@172.16.42.1 | hang | fastboot reboot |
+
+## Notes
+
+Some prose mentioning steps R1-R6, which are references, not definitions.
+EOF
+
+cat > "$F/docs/runbooks/Y-RUNBOOK.md" <<'EOF'
+<!-- SPDX-License-Identifier: MIT -->
+# Y-RUNBOOK fixture
+
+### B0. Before (agent; reads only)
+
+Laptop only, offline.
+
+### B1-B2. RAM tests (phone)
+
+fastboot boot per X-PLAN G1.
+EOF
+
+cat > "$F/docs/phone-queue/001-good-entry.md" <<'EOF'
+<!-- SPDX-License-Identifier: MIT -->
+# 001-good-entry
+
+- id: 001-good-entry
+- title: fixture entry
+- source: fixture
+- image: none (installed daily)
+- image-sha256: ce752094… [V: docs/agents/state.md]
+- owner-present: no
+- est-minutes: 10
+- flash-gate: no
+- unblocks: nothing
+
+## Commands
+
+```sh
+ssh root@172.16.42.1 'uname -r'
+fastboot getvar current-slot
+fastboot boot ~/android/build/x/boot.img
+```
+
+## Expect
+
+boots
+
+## Stop condition
+
+hang
+
+## Rollback
+
+fastboot reboot
+EOF
+
+cat > "$F/docs/phone-queue/results/001-good-entry.md" <<'EOF'
+<!-- SPDX-License-Identifier: MIT -->
+# 001-good-entry
+
+- id: 001-good-entry
+- date: 2026-12-10
+- outcome: pass
+- image-sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+- gates-closed: G0, G1
+- evidence: redacted
+EOF
+
+export PHONE_GATES_ROOT=$F
+"$F/scripts/phone-gates" extract >/dev/null || fail "fixture extract failed"
+"$F/scripts/phone-gates" lint >/dev/null || fail "fixture lint fails on a clean fixture"
+ok "fixture: extract + lint pass on a clean fixture"
+grep -qP '^G0\t' "$F/docs/phone-queue/gates.tsv" || fail "fixture gates.tsv misses G0"
+grep -qP '^B2\t' "$F/docs/phone-queue/gates.tsv" || fail "fixture gates.tsv misses the expanded range member B2"
+grep -qP '^R1\t' "$F/docs/phone-queue/gates.tsv" && fail "prose reference R1 was extracted as a definition"
+ok "fixture gates.tsv has G0, G1, B0, B1, B2 (range expanded) and no prose references"
+
+# mutation 1: queue entry missing the Rollback section
+cp "$F/docs/phone-queue/001-good-entry.md" "$T/entry.bak"
+sed -i '/^## Rollback$/,$d' "$F/docs/phone-queue/001-good-entry.md"
+expect_fail "missing Rollback section" "$F/scripts/phone-gates" lint
+cp "$T/entry.bak" "$F/docs/phone-queue/001-good-entry.md"
+
+# mutation 2: flash command in Commands without a flash gate
+sed -i 's|fastboot getvar current-slot|fastboot flash boot_b /tmp/x.img|' "$F/docs/phone-queue/001-good-entry.md"
+expect_fail "fastboot flash without flash-gate" "$F/scripts/phone-gates" lint
+cp "$T/entry.bak" "$F/docs/phone-queue/001-good-entry.md"
+
+# mutation 3: flash gate without the owner present
+sed -i 's/^- flash-gate: no/- flash-gate: yes: fastboot flash boot_b \/tmp\/x.img/' "$F/docs/phone-queue/001-good-entry.md"
+expect_fail "flash-gate yes with owner-present no" "$F/scripts/phone-gates" lint
+cp "$T/entry.bak" "$F/docs/phone-queue/001-good-entry.md"
+
+# mutation 4: documents changed, gates.tsv not regenerated
+printf '| G9: new step | `adb shell true` | ok | never | none |\n' >> "$F/device/instantnoodlep/X-PLAN.md"
+expect_fail "stale gates.tsv (new gate row in the plan)" "$F/scripts/phone-gates" lint
+"$F/scripts/phone-gates" extract >/dev/null
+"$F/scripts/phone-gates" lint >/dev/null || fail "fixture lint fails after re-extract"
+ok "re-extract makes the fixture lint pass again"
+sed -i '/^| G9: new step/d' "$F/device/instantnoodlep/X-PLAN.md"
+"$F/scripts/phone-gates" extract >/dev/null
+
+# mutation 5: result pointing at no queue entry
+cp "$F/docs/phone-queue/results/001-good-entry.md" "$F/docs/phone-queue/results/099-orphan.md"
+sed -i 's/001-good-entry/099-orphan/g' "$F/docs/phone-queue/results/099-orphan.md"
+expect_fail "orphan result file" "$F/scripts/phone-gates" lint
+rm "$F/docs/phone-queue/results/099-orphan.md"
+
+# mutation 6: result closing a gate id that does not exist
+sed -i 's/- gates-closed: G0, G1/- gates-closed: G0, ZZ9/' "$F/docs/phone-queue/results/001-good-entry.md"
+expect_fail "result gates-closed with unknown id" "$F/scripts/phone-gates" lint
+sed -i 's/- gates-closed: G0, ZZ9/- gates-closed: G0, G1/' "$F/docs/phone-queue/results/001-good-entry.md"
+
+# mutation 7: private token (MAC assembled from fragments) in a queue file
+mac='aa:bb:cc:dd:ee:'ff
+printf '\n%s\n' "$mac" >> "$F/docs/phone-queue/001-good-entry.md"
+expect_fail "MAC address in a queue entry" "$F/scripts/phone-gates" lint
+cp "$T/entry.bak" "$F/docs/phone-queue/001-good-entry.md"
+
+# mutation 8: dangerous command hidden in a flash-gated entry is allowed
+sed -i 's/^- owner-present: no/- owner-present: yes/; s/^- flash-gate: no/- flash-gate: yes: fastboot flash boot_b \/tmp\/x.img/; s|fastboot getvar current-slot|fastboot flash boot_b /tmp/x.img|' "$F/docs/phone-queue/001-good-entry.md"
+"$F/scripts/phone-gates" lint >/dev/null || fail "flash-gated entry with owner present must lint clean"
+ok "flash command allowed when flash-gate yes and owner-present yes"
+cp "$T/entry.bak" "$F/docs/phone-queue/001-good-entry.md"
+"$F/scripts/phone-gates" lint >/dev/null || fail "restored fixture no longer lints"
+
+unset PHONE_GATES_ROOT
+echo "all phone-queue tests passed"
