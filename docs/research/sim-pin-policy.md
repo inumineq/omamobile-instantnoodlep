@@ -14,29 +14,36 @@ design.
 
 ## 0. Executive summary
 
-- The OnePlus 8 Pro (IN2023) has **no eSIM hardware**: public sources list
-  dual nano-SIM and no eUICC, and eSIM vendors sell an add-on *card* to give
-  the 8 Pro eSIM profiles, which only makes sense because the phone has none
-  built in (§5). eSIM work on this handset is therefore infeasible; the
-  profile path for *other* hardware (lpac over QMI/QRTR) is recorded so the
-  answer does not have to be researched again.
+- The OnePlus 8 Pro (IN2023) most likely has **no built-in eSIM hardware**,
+  but that stays [I] until a variant-specific source or an all-slot check
+  settles it: OnePlus's own 8 Pro spec page lists "Dual nano-SIM slot" and
+  no eSIM anywhere on the page, and eSIM vendors sell the 8 Pro an add-on
+  *card* — a product that only makes sense for a phone with none built in
+  (§5.1). The port's policy is physical nano-SIM only either way (§7 rule
+  1), and the profile path for *other* hardware (lpac over QMI/QRTR) is
+  recorded so the answer does not have to be researched again.
 - ModemManager 1.24 (the version in the Arch repos) handles the whole PIN
   lifecycle over D-Bus: `Sim.SendPin`, `Sim.SendPuk`, `Sim.EnablePin`,
   `Sim.ChangePin`, with the lock state and the **remaining retry counts** as
   read-only properties (`Modem.UnlockRequired`, `Modem.UnlockRetries`) (§2).
-  MM itself has no place to store a PIN; the one storage trap in the stack is
-  NetworkManager's `gsm.pin` connection property, which the policy forbids
-  (§3).
+  MM itself has no place to store a PIN; the one place a PIN can be stored
+  in the stack is NetworkManager's `gsm.pin` connection property, which the
+  policy forbids (§3). NM can also *send* a PIN it obtains from its secret
+  agent during activation of a GSM connection — with nothing stored — so the
+  policy keeps every unlock path but the sheet off (§2.2, §7 rule 5).
 - The unlock prompt belongs in a shell sheet that reads the retry count and
   calls `Sim.SendPin` as the logged-in user, under ModemManager's polkit
-  action `org.freedesktop.ModemManager1.Device.Control` — the same design
-  upstream omamobile has already committed to for its phones, and the same
-  polkit action mapping its MM bridge ships (§4). The SIM PIN itself never
-  goes through the polkit agent: polkit authorizes the call, the sheet
-  collects the secret.
+  action `org.freedesktop.ModemManager1.Device.Control` — the same API
+  surface upstream omamobile's MM bridge maps (§4). Whether that action also
+  puts an *interactive polkit prompt* (issue #177's scope line) in front of
+  the call, or stays at Arch's permissive `allow_active=yes` default, is a
+  scope decision for the owner (*Decisions for the owner*, D1); the sheet is
+  the same under either. The SIM PIN itself never goes through the polkit
+  agent: polkit authorizes the call, the sheet collects the secret.
 - The policy itself is §7, written so a future SIM/modem plan can adopt it
-  verbatim; the phone checks that would settle the remaining [I] marks are
-  §8.
+  verbatim; the choices the note leaves to the owner are under *Decisions
+  for the owner*, and the phone checks that would settle the remaining [I]
+  marks are §8.
 
 ---
 
@@ -92,24 +99,40 @@ same interfaces are what upstream omamobile hand-matched for its bridge
 - The retry counters live on the SIM, not in MM: after a wrong PIN the card
   decrements its counter, and MM only reports what the modem reports
   [V: Modem.xml:1008-1018 — retries are "reported" by the modem; I for the
-  SDX55 path specifically, see §8]. PIN and PUK counters are classically 3
-  and 10 attempts, but that is carrier-card configuration, not something to
-  rely on [I: typical values per ETSI TS 51.011/3GPP TS 31.102; the live
-  number comes from `UnlockRetries` and is what the UI must show].
+  SDX55 path specifically, see §8]. ETSI TS 102 221 fixes the initial
+  counts: a correct PIN resets the attempts "to its initial value 3", the
+  PIN blocks after "the third consecutive false PIN presentation", and the
+  UNBLOCK PIN blocks after the tenth consecutive false presentation
+  [V: ETSI TS 102 221 v13.0.0, §11.1.9 (VERIFY PIN) and §11.1.13 (UNBLOCK
+  PIN); etsi.org PDF fetched 2026-12-05]. The live count still governs: what
+  the UI must show is `UnlockRetries`, not the spec default.
 - When the PIN counter reaches zero the card demands the PUK: `UnlockRequired`
   becomes `sim-puk`, and the only unlock is `SendPuk(puk, new_pin)`, which
   also sets a new PIN [V: Sim.xml:35-42]. Wrong PUK entries count against a
-  second counter; when it reaches zero the card is permanently blocked and
-  only the carrier can replace it [I: standard SIM behaviour, same source
-  class as above; on the phone this is visible as `UnlockRequired`
-  `sim-puk` and shrinking `UnlockRetries`]. Upstream's owner already treats
+  second counter, and the UNBLOCK PIN blocks after the tenth consecutive
+  false presentation; a blocked UNBLOCK PIN leaves the card unusable and
+  only the carrier can replace it [V: ETSI TS 102 221 v13.0.0, §11.1.13;
+  on the phone this is visible as `UnlockRequired` `sim-puk` and shrinking
+  `UnlockRetries`]. Upstream's owner already treats
   a wrong retry count ending in a PUK lock as the failure mode to design
   against [V: derekross/omamobile issue #51, D. Ross: "a wrong retry count
   could end in a PUK lock"].
 - MM does not retry a PIN by itself: nothing in its shipped D-Bus surface
-  stores one, so no daemon-side retry loop can exist [I — from the surface
-  above; confirmed on the phone by observing one wrong PIN produce exactly
-  one counter decrement].
+  stores one, so no MM-internal retry loop can exist [I — from the surface
+  above; to be checked on the phone: one wrong PIN should produce exactly
+  one counter decrement, §8 item 3].
+- But the `Sim` interface alone does not own every unlock attempt, so "no
+  PIN is stored" does not mean "the sheet owns the SIM". Two other paths
+  can send a PIN: `Modem.Simple.Connect` takes a `pin` property, and its
+  documentation says a PIN-locked modem "may" be unlocked by that call
+  [V: Simple.xml:41-56]; and NetworkManager's broadband modem, on
+  activating a GSM connection over a SIM-PIN-locked modem, sends the
+  profile's `gsm.pin` if there is one, and otherwise asks its secret agent
+  for a PIN and sends that [V: NetworkManager 1.58.1,
+  src/core/devices/wwan/nm-modem-broadband.c, `CONNECT_STEP_UNLOCK`]. A
+  daemon-side attempt therefore needs no stored PIN at all. Making the
+  sheet the only unlock path is a policy obligation, not a property of the
+  stack: §7 rule 5.
 - ModemManager does not keep a PIN across calls or boots; the only software
   in the stack that *can* persist one is NetworkManager, in the connection
   profile: `gsm.pin` — "If the SIM is locked with a PIN it must be unlocked
@@ -135,16 +158,24 @@ Concretely, on this repo the no-storage rule has three teeth:
 1. **No `gsm.pin` in any NetworkManager profile** (system or user), for the
    same reason [V: the property stores the PIN, §2.2]. If a connection
    profile ever needs to wait for the SIM, it waits for the sheet.
-2. **Nothing PIN-like in logs, captures or the repo**: the runbook redaction
-   grep runs before anything is pasted [V: STAGE-0-RUNBOOK.md:690-692], and
-   no runbook or plan may carry a literal PIN or PUK. Upstream's practice is
-   the same: the SIM's PIN and PUK are "write[n] down, off the repository"
-   [V: derekross/omamobile device/cheetah/MODEM-CLIENT.md, §1.4]. R3's
-   "private owner-local command" stays the pattern for any manual unlock
-   [V: MODEM-M5-PLAN.md:185].
-3. **Secrets in commands are read, not typed into files**: interactive
-   prompts (e.g. `read -s`) in runbook blocks, so the value never exists in
-   shell history or a capture [I — convention; matches R3's intent].
+2. **Nothing PIN-like in logs, captures or the repo**: no runbook or plan
+   may carry a literal PIN or PUK, and no procedure may put one anywhere a
+   capture or trace can reach. The runbook redaction grep is **not** a PIN
+   safety net: it matches identifier labels (`iccid|imsi|msisdn`, serials,
+   MACs), not secret values, so a PIN that reaches pasted output passes it
+   unnoticed [V: STAGE-0-RUNBOOK.md:690-692 — every pattern in the
+   expression is an identifier label or MAC]. Upstream's practice is the
+   same: the SIM's PIN and PUK are "write[n] down, off the repository"
+   [V: derekross/omamobile device/cheetah/MODEM-CLIENT.md, §1.4].
+3. **The PIN never appears in process arguments.** `read -s` keeps a secret
+   out of shell history and files, but expanding it into a command's option
+   puts it in the process's argv, where other processes and any session
+   trace or capture can read it [V: argv is exposed via ps(1) and
+   /proc/<pid>/cmdline]. So a `read -s` prompt alone is not enough: any
+   procedure this note recommends must hand the secret to its consumer by
+   a channel other than argv. mmcli's SIM options accept the PIN only as a
+   command-line argument [V: mmcli(1), §2.1], which is why §4.3 defers
+   manual unlock instead of recommending one.
 
 ## 4. How the prompt reaches the user: polkit and the shell
 
@@ -185,11 +216,15 @@ same API and the same authorization model:
   /usr/share/polkit-1/actions/org.freedesktop.ModemManager1.policy:73-82;
   the D-Bus policy lets any user place the call and leaves the check to
   polkit, /usr/share/dbus-1/system.d/org.freedesktop.ModemManager1.conf:168-176].
-  So on the standard package an active session gets **no polkit password
-  prompt for SIM unlock** — the sheet's own PIN entry is the authentication.
-  We adopt that default rather than tightening it, because the SIM PIN
-  already is the secret; a polkit prompt would ask for the *account*
-  password, a different secret, and push the flow into a second dialog.
+  So on the stock package an active session gets **no polkit password
+  prompt for SIM unlock** — the sheet's own PIN entry would be the only
+  authentication. Issue #177's scope line, though, asks for the unlock
+  "behind an interactive polkit prompt", which the stock policy does not
+  provide. Keeping the stock default or shipping a tightened polkit rule
+  that makes the call prompt is a scope decision for the owner (D1); this
+  note does not make it. Under either option the flow is the same: the PIN
+  is a D-Bus method argument in memory, not a password typed into a polkit
+  dialog.
 - **The prompt surface.** Omarchy ships its own polkit authentication agent
   as a Quickshell plugin (`Quickshell.Services.Polkit`,
   /usr/share/omarchy/shell/plugins/polkit/PolkitAgent.qml) [V: omabook,
@@ -211,33 +246,55 @@ same API and the same authorization model:
 
 ### 4.3 When there is no sheet yet
 
-Until a sheet ships, the R3 rule stands: PIN lock off (upstream's
-interim rule too [V: TELEPHONY-APPS-PLAN.md:391; #51]), and any manual
-unlock is a private owner-local `mmcli -i <n> --pin` with the retry count
-read first (`mmcli -m any`) [V: MODEM-M5-PLAN.md:185; mmcli(1), §2.1].
+Until a sheet ships, the R3 rule stands: PIN lock off (upstream's interim
+rule too [V: TELEPHONY-APPS-PLAN.md:391; #51]). There is **no compliant
+manual fallback yet**: mmcli accepts the PIN only as a command-line option
+[V: mmcli(1), §2.1], so any manual `mmcli --pin` exposes the secret in argv
+(§3.3), and no procedure in this repo avoids that. Manual unlock is
+therefore deferred until the sheet exists — or until an argv-safe helper
+(a small tool calling `Sim.SendPin` with the secret only as a D-Bus
+argument) is built; whether to build that helper early is the owner's call
+(D3). Until then a PIN-enabled card does not go in the phone (§7 rule 3).
 
 ## 5. eSIM feasibility on the IN2023
 
-### 5.1 Hardware: there is no eUICC
+### 5.1 Hardware: no built-in eUICC — an [I], with named ways to settle it
 
-- The OnePlus 8 Pro has **no eSIM**: public spec listings give dual nano-SIM
-  (T-Mobile units single nano-SIM) and no eSIM anywhere for the 8/8 Pro/8T
-  generation [V: esimcompatibilitychecker.com, "OnePlus 15, 13, 12 eSIM:
-  every flagship" listing, web search 2026-12-05; Wikipedia's OnePlus 8
-  article covers the 8 Pro's SIM variants and never mentions eSIM,
-  fetched 2026-12-05].
-- Independent confirmation by product shape: eSIM.me sells the 8 Pro an
+- OnePlus's own spec page for the 8 Pro lists "Dual nano-SIM slot" as the
+  SIM capability and never mentions eSIM anywhere on the page
+  [V: oneplus.com/uk/8-pro/specs, fetched 2026-12-05 — zero eSIM matches
+  in the page source]. Third-party listings agree: dual nano-SIM (T-Mobile
+  units single nano-SIM), no eSIM anywhere for the 8/8 Pro/8T generation
+  [V: esimcompatibilitychecker.com, "OnePlus 15, 13, 12 eSIM: every
+  flagship" listing, web search 2026-12-05; Wikipedia's OnePlus 8 article
+  covers the 8 Pro's SIM variants and never mentions eSIM, fetched
+  2026-12-05].
+- Supporting inference from product shape: eSIM.me sells the 8 Pro an
   add-on *card* — "Equip your OnePlus 8 Pro smartphone with the eSIM.me
-  Card" — a physical eUICC for the SIM slot, a product that would not exist
-  if the phone had a built-in eSIM [V: esim.me/esim-for-OnePlus-8-Pro,
-  fetched 2026-12-05].
+  Card" — a physical eUICC for the SIM slot, a product that would not
+  exist if the phone had a built-in eSIM [V: esim.me/esim-for-OnePlus-8-Pro,
+  fetched 2026-12-05; the inference from the product's existence is I].
 - The IN2023 is the EU 8 Pro variant of this same hardware
   [V: README.md:22; docs/research/firmware-extraction.md:2-4].
 
-So eSIM is **infeasible on this handset in hardware**: there is no eUICC
-for an LPA to talk to, regardless of software. The residual check is a
-one-line read on the phone: ModemManager's `Sim.Eid` should come back empty
-and `SimType` "physical" (§8).
+So: **the absence of a built-in eUICC is an inference, [I] — strongly
+supported, not checked.** None of the sources above is IN2023-specific
+hardware documentation, and no one has run any check on this phone. Two
+things would settle it: a variant-specific source (OnePlus's own IN2023
+documentation), or an all-slot check on the device that enumerates every
+slot and eUICC the modem exposes — for example lpac's QMI backend listing
+APDU-accessible cards across slots (§5.2) — rather than only the active
+`Sim`. A single `Sim.Eid` read does not settle it: `Eid` and `SimType`
+describe the **current primary SIM** [V: Sim.xml — `SimType` is "whether
+the current primary SIM is a ESIM or a physical SIM"], and on a
+dual-capable device the active physical SIM reports an empty Eid whenever
+the eUICC is not the slot MM exposes [I].
+
+Independent of that question, this port's rule is a policy choice, not a
+hardware claim: **physical nano-SIM only** (§7 rule 1). No eSIM, LPA or
+subscription-activation work happens on this handset in this port under
+either reading of the hardware; the software path below is recorded so it
+is not researched twice.
 
 ### 5.2 Software, recorded so it is not researched twice
 
@@ -288,45 +345,107 @@ scrape-friendly; gate B already owns this check
 
 ## 7. Policy
 
-Adopt verbatim into the SIM/modem plan when one is written:
+Adopt verbatim into the SIM/modem plan when one is written. Where a rule
+references D1-D3 it holds under any of the options in *Decisions for the
+owner* below:
 
-1. **Physical nano-SIM only.** The IN2023 has no eUICC; no eSIM, LPA or
-   subscription-activation work happens on this handset. Gate C's "no
-   eSIM/subscription activation" clause is satisfied by hardware, and stays
-   in the gate as a cheap invariant check.
+1. **Physical nano-SIM only.** The built-in-eUICC absence is [I] with named
+   settling checks (§5.1); under either outcome, no eSIM, LPA or
+   subscription-activation work happens on this handset in this port.
+   Gate C's "no eSIM/subscription activation" clause stays in the gate as a
+   cheap invariant check.
 2. **PINs and PUKs are never stored** — not in a NetworkManager profile
    (`gsm.pin` is forbidden), not in a file, not in a capture, not in the
-   repo. Unlock is interactive every time. The owner keeps the PIN and PUK
-   on paper, off the repo.
+   repo, and not in process arguments (§3.3). Unlock is interactive every
+   time. The owner keeps the PIN and PUK on paper, off the repo.
 3. **The SIM's PIN lock stays off for bring-up.** The first SIM-enabled
    session uses a card whose PIN lock was disabled in another phone
    (upstream's rule too). A PIN-enabled card only goes in after the unlock
-   sheet (rule 4) has shipped.
+   sheet (rule 4) has shipped — or after an argv-safe helper exists (D3) —
+   because no compliant manual unlock exists before that (rule 9).
 4. **Unlock goes through ModemManager.** The shell reads
    `Modem.UnlockRequired` and `Modem.UnlockRetries`, shows an unlock sheet
    with the remaining retry count, and calls `Sim.SendPin` as the
-   logged-in user, under polkit `org.freedesktop.ModemManager1.Device.Control`
-   with Arch's shipped `allow_active=yes` default. The PIN is never routed
-   through the polkit agent's own password dialog; the sheet collects it
-   and it exists only as a D-Bus call argument.
-5. **One attempt per user action; the count is shown before every
-   attempt.** Nothing retries a PIN unattended. When the reported count is
-   down to the last try, the sheet says so and requires explicit
+   logged-in user, under polkit `org.freedesktop.ModemManager1.Device.Control`.
+   Whether that action prompts interactively (issue #177's scope line) or
+   stays at Arch's shipped `allow_active=yes` default is the owner's scope
+   decision (D1); the sheet is identical under either. The PIN is never
+   routed through the polkit agent's own password dialog; the sheet
+   collects it and it exists only as a D-Bus call argument.
+5. **The sheet is the only unlock path.** No NetworkManager GSM connection
+   is activated while `Modem.UnlockRequired` is not `none` — NM asks its
+   secret agent for a PIN and sends it even with nothing stored in the
+   profile [V: nm-modem-broadband.c, `CONNECT_STEP_UNLOCK`, §2.2] — and
+   nothing in this stack calls `Modem.Simple.Connect` with a `pin` property
+   [V: Simple.xml:41-56]. No component but the sheet calls `SendPin` or
+   `SendPuk`.
+6. **One attempt per user action; the count is shown before every attempt;
+   no count, no attempt.** Nothing retries a PIN unattended. If
+   `UnlockRetries` does not report the count for the required code — MM
+   permits absent entries, "only for the codes for which the modem is able
+   to report retry counts" [V: Modem.xml:1008-1018] — the sheet stops and
+   says the count is unknown instead of sending blind. When the reported
+   count is down to the last try, the sheet says so and requires explicit
    confirmation before sending (upstream's `last_try` discipline).
-6. **PUK is a separate, owner-held flow.** On `UnlockRequired = sim-puk` the
+7. **PUK is a separate, owner-held flow.** On `UnlockRequired = sim-puk` the
    sheet switches to PUK mode: PUK plus a new PIN entered twice, one
-   attempt per action, no automation. A permanently blocked card is a
-   carrier replacement, not a recovery task.
-7. **`EnablePin` and `ChangePin` follow the same rules** (same sheet, same
-   authorization, never stored): enabling the PIN lock and changing the PIN
-   are deliberate user actions with the retry count visible.
-8. **Manual fallback stays R3-shaped.** Until the sheet exists, any unlock
-   is a private owner-local command with a `read -s`-style prompt, the
-   retry count read first, and the redaction grep before anything is
-   pasted.
-9. **The eSIM stack is recorded, not built.** lpac-over-QMI/QRTR is the
-   free-software profile path for QRTR devices with an eUICC; on this port
-   it is reference material only (§5.2).
+   attempt per action, no automation, and the same stop on an unreported
+   count (rule 6). A permanently blocked card is a carrier replacement,
+   not a recovery task.
+8. **`EnablePin` and `ChangePin` follow the same rules** (same sheet, same
+   authorization, never stored, same stop on an unknown count): enabling
+   the PIN lock and changing the PIN are deliberate user actions with the
+   retry count visible.
+9. **Manual fallback: deferred, not defined.** No argv-safe manual unlock
+   exists in the shipped tooling — mmcli accepts the PIN only as a
+   command-line argument [V: mmcli(1), §2.1] — so this policy recommends
+   no manual unlock procedure, and the PIN lock stays off (rule 3) until
+   the sheet or an owner-commissioned argv-safe helper (D3) exists.
+10. **The eSIM stack is recorded, not built.** lpac-over-QMI/QRTR is the
+    free-software profile path for QRTR devices with an eUICC; on this
+    port it is reference material only (§5.2).
+
+## Decisions for the owner
+
+Choices this note deliberately does not make; the policy above is written
+to hold under any of the options.
+
+**D1 — polkit: interactive prompt or stock authorization.** Issue #177's
+scope asks for unlocking "behind an interactive polkit prompt"; Arch's
+shipped `modemmanager` policy authorizes `Device.Control` with
+`allow_active=yes`, so an active session sends a PIN with no polkit dialog
+(§4.2). Options:
+
+- *Keep the stock permissive default.* One dialog (the sheet's PIN entry),
+  no extra packaging. Cost: issue #177's prompt line is not met as
+  written, and any process in an active session can attempt a PIN — the
+  PIN itself is the only gate.
+- *Tighten the action* (ship a polkit rule so `Device.Control`, or a
+  dedicated SIM action, requires the account password for our user).
+  Meets #177. Cost: a second secret and dialog before PIN entry, a polkit
+  rule to package and maintain, and the lock-screen-capable polkit agent
+  must be verified for this flow (§8 item 5).
+
+Everything else in this note holds under either option: same action, same
+sheet, the PIN never in the polkit dialog.
+
+**D2 — test card for the SIM-present checks (§8 items 2-3).** The
+retry-count read and the deliberate wrong-PIN test need a SIM in the
+phone; gate C's first discovery test deliberately has none. Using the
+owner's own line risks burning its retry counter toward a PUK lock if the
+count is absent or misread; a disposable test card with a known spare
+attempt costs money and sourcing but makes the wrong-PIN test safe.
+Which card is used — and whether the wrong-PIN test runs at all before
+the sheet ships — is the owner's call; this note only requires owner
+approval and a known spare attempt.
+
+**D3 — interim unlock before the sheet ships.** No compliant manual
+fallback exists today (rule 9). If a PIN-enabled card must go in before
+the sheet, the options are: keep the PIN lock off until the sheet (no
+work — the default this note assumes), or commission an argv-safe unlock
+helper first (a small tool calling `Sim.SendPin` with the secret only as
+a D-Bus argument; cost: new code, review and packaging before any
+SIM-enabled session).
 
 ## 8. Open phone checks
 
@@ -334,19 +453,28 @@ All offline above; these settle the [I] marks on the device, in gate order:
 
 1. Gate B (offline, ALARM container): `pacman -Si modemmanager libqmi
    libqrtr-glib` aarch64 versions and build options, per MODEM-M5-DELTA §6.
-2. First MM discovery gate (H): with a PIN-disabled SIM, confirm
-   `Modem.UnlockRequired` = none and `UnlockRetries` is populated (or not)
-   on the SDX55 QMI path — this tells us whether the sheet's count display
-   will have data on this modem.
-3. SIM-unlock gate (after the sheet or with the R3 manual flow): one
-   deliberate wrong PIN, then re-read `UnlockRetries`; verify the counter
-   decrements and no MM-side retry occurs, and record the D-Bus error MM
-   returns (for the sheet's error copy).
+2. Retry-count read — a **separately scoped test, not gate H**: gate C
+   requires the physical SIM absent for the first MM discovery test and
+   gate H stops on any registration attempt [V: MODEM-M5-DELTA.md:335,
+   gates C and H], so no SIM goes in during gate H. A later gated test,
+   with the owner's go and a PIN-disabled SIM (D2 for the card), reads
+   `Modem.UnlockRequired` = none and checks whether `UnlockRetries` is
+   populated at all on the SDX55 QMI path — this tells us whether the
+   sheet's count display will have data on this modem.
+3. Wrong-PIN decrement test — only after the sheet (or an argv-safe
+   helper, D3) exists, and only on an owner-approved test card with a
+   known spare retry count (D2), never the owner's line: stop without
+   sending if `UnlockRetries` does not report the count. One deliberate
+   wrong PIN, then re-read `UnlockRetries`; verify the counter decrements
+   and no MM-side or NM-side retry occurs, and record the D-Bus error MM
+   returns (for the sheet's error copy). None of this has been run yet.
 4. Read `Sim.Eid` and `Sim.SimType` once: expect empty EID and "physical"
-   — the hardware-settling check for §5.1.
+   — but this only shows that no eUICC is active in the exposed slot; it
+   does not settle the built-in-eUICC question, which needs a
+   variant-specific source or an all-slot check (§5.1).
 5. When a sheet is built: PIN entry with the on-screen keyboard over the
-   lock, and the `sim-puk` display path (can be exercised with a test
-   card without risking the owner's line).
+   lock, and the `sim-puk` display path (on the owner-approved test card,
+   D2, without risking the owner's line).
 
 ---
 
