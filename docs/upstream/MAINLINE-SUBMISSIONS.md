@@ -22,7 +22,7 @@ the rows below; the repo-carried modem patches (not in D) get their own rows.
 | Kona root-compatible replacement (SMEM SoC-ID fallback in ubwc, pd-mapper, cpufreq-dt-platdev) | 365266a4f, fa0731ea7, aaf46a9ab | A | Generic SoC-property fix; root-compatible matching is the fragile part this replaces. Design in KONA-ROOT-DESIGN.md, prepared as "upstreamable" in closed PR 84 | SOB missing on all three; W=1 builds; unknown-SoC-ID test (audit 04 A13) |
 | GMU fw_devlink sync_state | bd566b604 | A | Generic driver-core interaction fix in drm/msm/adreno; patch mirrored in device/instantnoodlep/patches/pm/ | SOB; phone gate PM-PLAN 4.5 not run |
 | Sony IMX471 DT support (binding + OF enumeration + board enable) | 0e3a40b96, 25f148fd9, a6e003033 | A | New sensor DT enumeration on top of the in-tree ACPI-only driver, plus binding; SOBs present | Phone gate CAMERA-PLAN 9.1 (streaming unverified) |
-| TFA987x speaker-amp series (binding commit in D + driver patch carried in the repo) | 30179a9fb (+ device/instantnoodlep/patches/audio-tfa987x/) | A | New ASoC codec driver, no vendor firmware or calibration data; offline gates green, W=1 build pending (worked example below) | SOB on the binding; W=1 build; phone gate AUDIO-M5-PLAN 9 (first sound unverified) |
+| TFA987x speaker-amp series (binding commit in D + driver patch carried in the repo) | 30179a9fb (+ device/instantnoodlep/patches/audio-tfa987x/) | A | New ASoC codec driver, no vendor firmware or calibration data; offline gates green, W=1 build clean (worked example below) | SOB on the binding (binding checkpatch error until added); MAINTAINERS warning on the new binding file; phone gate AUDIO-M5-PLAN 9 (first sound unverified) |
 | Awinic AW8697 haptics (binding + driver) | ebb448f02, 53abaac40 | A | Input driver + binding; imported driver is GPL-2.0-only with Luca Weiss's copyright preserved, no vendor waveform firmware | SOB; no maintainer has accepted the bring-up driver yet [I] |
 | Samsung AMS678UW01 panel (binding + DRM panel driver) | 038b58878, d670b84b6 | A, with caveat | New DRM panel driver; SOBs present; driver generated with the public panel-driver-generator from the vendor DT | Licence/method of the vendor-DT-derived init sequences must be proven before posting [I: audit 10, Licens og ophav — hold vendor-derived register data out until proven] |
 | Board DTS bring-up series for sm8250-oneplus-instantnoodlep (base board, UFS, USB, touch, keys, GPU, PM8009, Wi-Fi/BT, serial alias, gauge, ramoops, Type-C port/role switch with op-sink-microwatt, display, audio nodes, ADSP/SLPI, haptics/torch) | 7a4da9692, bb3afc25f, 8b076e71d, 284e61345, 405b50ea7, e3552ee8c, 88bd68943, f9f70c9ec, 3de481f9c, 49df00647, 551e80b28, 1d034afc2, 82356a47c, 3aa99ca31, 7776abae6, 9b4c0f323, 36c5d6329, 196d3414f, 34a30a7c9, b462c94a8, eaad66e87, f2bf1a42e, 928d8d71e, c30937b7d, 4238e0801, 9d509b0f9 | A (as one board series, binding first) | New board support is mainline material; several commits are ported from the Nura/community trees with credits kept in the messages. 9d509b0f9 (op-sink-microwatt) is assigned here, not to the daily row: tcpm_fw_get_caps() rejects the 82356a47c connector node without it, so it is board-DTS correctness, class A. Each of the 64 commits is assigned to exactly one row of this table: the charger-node commits 42a1b3553 and 9bf92d6df belong to the PM8150B charger row, the front-camera enable a6e003033 to the IMX471 row, 6be23650f and 65d9f6f28 to the QMP/DP row, and 43a0a99ae to the daily row | Only 24 of 64 commits carry a SOB; send as one dtbs_check-clean series after the driver/binding rows; vendor-derived values review |
@@ -59,7 +59,13 @@ source tree"]
    maintainers (addresses are produced at send time, never stored in docs).
 4. Write the cover letter: what and why, version history, testing summary,
    open questions. Class-B series go to the omamobile fork as a PR instead.
-5. Send: `b4 prep` the series, `b4 prep --edit-cover` for the cover letter
+5. Send: initialize the b4 series first — on an existing branch run
+   `b4 prep -e <base>` (enrolls that branch with `<base>` as the fork-point
+   tracking base), or create the topical branch up front with
+   `b4 prep -n <name>` before adding the commits. Then set the recipients
+   with `b4 prep --auto-to-cc` (runs get_maintainer.pl against MAINTAINERS
+   and adds the found lists/maintainers as To/Cc in the cover letter) before
+   the send step, `b4 prep --edit-cover` for the cover letter
    (non-interactive: `b4 prep --show-cover` > file, edit, then
    `b4 prep --cover-from-file file`), then `b4 send` (or `git send-email` on
    the format-patch output). [V: b4 contributor prep docs]
@@ -138,18 +144,29 @@ Series: two patches, binding first.
 2. `device/instantnoodlep/patches/audio-tfa987x/0001-ASoC-codecs-add-NXP-Goodix-TFA987X-TFA9872-9873-9874.patch`
    — driver `sound/soc/codecs/tfa987x.c` (SPDX `GPL-2.0-only`).
 
-Checklist run and recorded results (no send):
+Checklist run and recorded results (no send). Each patch was checked on a
+clean two-patch send base: a scratch worktree at `origin/omamobile`
+(`317d87dc`, which does not contain the binding) with both patches applied
+(the ASoC maintainer tree is not available locally):
 
-- checkpatch: `cat <patch> | scripts/checkpatch.pl --strict -` → 0 errors,
-  0 warnings, 0 checks over 651 lines [V: re-run 2026-12-05 with the kernel
-  tree's checkpatch.pl; first recorded 2026-11-18 in
-  patches/audio-tfa987x/README.md].
+- checkpatch `--strict`, per patch [V: run 2026-12-05 with the kernel tree's
+  checkpatch.pl; its SPDX sub-check was skipped — no Python ply installed]:
+  - driver patch (`0001-ASoC-...patch`): 0 errors, 0 warnings, 0 checks over
+    651 lines. Run alone on a tree without the binding it additionally
+    warns about the three undocumented `nxp,tfa987x` compatibles. First
+    recorded 2026-11-18 in patches/audio-tfa987x/README.md.
+  - binding patch (`git format-patch -1 30179a9fb`): 1 error (missing
+    `Signed-off-by:`), 1 warning (added file — does MAINTAINERS need
+    updating?), 0 checks over 76 lines. Both unresolved: the SOB is added at
+    send time, the MAINTAINERS entry is an open question.
 - compile: `tfa987x.o` builds with zero warnings (clang 23.1.3,
   `ARCH=arm64 LLVM=1`) [V: patches/audio-tfa987x/README.md, run 2026-11-18].
 - `dt_binding_check` on `nxp,tfa987x.yaml`: clean (CHKDT/LINT/STYLE/DTEX/DTC)
   [V: same README, dtschema 2026.9].
-- W=1 build of the touched driver: not yet run — must run on the send branch
-  before `b4 send` [I].
+- W=1 build of the touched driver on the same two-patch send base:
+  `make ARCH=arm64 LLVM=1 W=1 sound/soc/codecs/tfa987x.o` → `CC [M]
+  sound/soc/codecs/tfa987x.o`, exit 0, zero warnings (clang 23.1.5)
+  [V: run 2026-12-05 in the scratch worktree].
 - Recipients, recorded without sending: `scripts/get_maintainer.pl`
   (MAINTAINERS at the D head) on `sound/soc/codecs/tfa987x.c` and on
   `Documentation/devicetree/bindings/sound/nxp,tfa987x.yaml` names the ASoC
@@ -172,16 +189,21 @@ Checklist run and recorded results (no send):
   boost-converter DT ABI is deliberately not exposed.
 
   Testing: tfa987x.o compiles with zero warnings (clang 23.1.3, ARCH=arm64
-  LLVM=1), dt_binding_check clean for the binding, checkpatch --strict 0/0/0.
-  W=1 build and the on-device sound test are still pending (phone-gated,
-  AUDIO-M5-PLAN 9). Version history: v1.
+  LLVM=1), also under W=1 (clang 23.1.5), dt_binding_check clean for the
+  binding, checkpatch --strict 0/0/0 on the driver patch. The on-device
+  sound test is still pending (phone-gated, AUDIO-M5-PLAN 9). Version
+  history: v1.
   ```
 
 Send mechanics on the send branch (not done here, nothing is sent by this
-doc): `b4 prep` the two-patch series on the ASoC maintainer tree, `b4 prep
---edit-cover` with the cover above, add the owner's SOB to 30179a9fb (it has
-none), run the W=1 gate, then `b4 send`; after replies `b4 trailers --update`.
-The patch content does not change in this walk-through [V: issue 186 scope].
+doc): enroll the send branch with `b4 prep -e <ASoC base>` (or create it
+with `b4 prep -n <name>`), `b4 prep --auto-to-cc` for the recipients,
+`b4 prep --edit-cover` with the cover above, add the owner's SOB to
+30179a9fb (it has none), then `b4 send`; after replies `b4 trailers
+--update`. The patch content does not change in this walk-through [V:
+issue 186 scope]. Status: the example stays explicitly pending — nothing is
+sent — until the binding patch's checkpatch error (the missing SOB, added
+at send time) and its MAINTAINERS warning are resolved.
 
 ### Privacy exclusions for any public posting (AGENTS.md rules 4/4a)
 
@@ -212,7 +234,9 @@ The patch content does not change in this walk-through [V: issue 186 scope].
      identities to keep consistent, and this repo cannot record which one was
      used.
    Every workflow step above holds under either option; this doc stores no
-   address either way. [I: decision pending with the owner]
+   address either way. [I: decision pending with the owner] Issue 186
+   done-when 1 is not met until the owner records the choice; that decision
+   stays with the owner, outside the files of this PR.
 2. **Sahara loader EFS/NV/DDR handling (MODEM-M5-DELTA)** — referenced by the
    class-C row in the classification table: whether and how the loader may
    touch modem private state decides whether repo modem patch 0002 can ever
@@ -227,20 +251,26 @@ The patch content does not change in this walk-through [V: issue 186 scope].
   audit 2026-12-05 section 10 "Licens og ophav" for the licence/provenance
   facts reused above.
 - [V] Workflow commands checked against the tools' own documentation on
-  2026-12-05: b4 contributor prep (`b4 prep --edit-cover`, `--show-cover`,
+  2026-12-05: b4 contributor prep (`b4 prep -n`, `b4 prep -e`,
+  `b4 prep --auto-to-cc`, `b4 prep --edit-cover`, `--show-cover`,
   `--cover-from-file`), b4 contributor trailers (`b4 trailers --update`), b4
   am/shazam (shazam applies a posted series to the current branch), and the
   kernel's submitting-patches guide (subsystem `T:` tree as the base,
   linux-kernel a list of last resort, DCO sign-off rules) and
   process/coding-assistants (AI agents must not add Signed-off-by).
-- [V] Worked example: checkpatch re-run 2026-12-05 (0/0/0, 651 lines);
-  get_maintainer.pl run 2026-12-05 on the driver and binding paths (recipients
-  recorded above); `origin/omamobile` checked not to contain
-  `nxp,tfa987x.yaml`; SPDX headers read with `git show` on the D head.
+- [V] Worked example: checkpatch re-run 2026-12-05 on both patches of a
+  clean two-patch send base (driver 0/0/0 over 651 lines; binding 1 error +
+  1 warning over 76 lines); W=1 build of tfa987x.o run 2026-12-05 (exit 0,
+  zero warnings, clang 23.1.5); get_maintainer.pl run 2026-12-05 on the
+  driver and binding paths (recipients recorded above);
+  `origin/omamobile` checked not to contain `nxp,tfa987x.yaml`; SPDX
+  headers read with `git show` on the D head.
 - [I] Items marked [I] in the tables: the sign-off identity decision and the
   Sahara EFS/NV/DDR decision (both under "Decisions for the owner"), the
   vendor-DT-derived sequence licence, maintainer acceptance of the AW8697
-  driver, the W=1 build of the TFA987x driver.
+  driver.
 - Index link (issue 186 done-when 3): `docs/upstream/README.md` or
   `docs/upstream/LEDGER.md` should link this doc; both are shared files in
-  this wave, so the link is left to the coordinator.
+  this wave, so the link is left to the coordinator. Issue 186 therefore
+  stays open until the owner records the sign-off identity decision above
+  and the coordinator adds the index link; this doc does not close it.
