@@ -184,7 +184,7 @@ notes. Stop if a step would write a protected partition.
 | R2 | Read QRTR name-service and service logs; check `systemctl status qrtr-ns sdx55-rfsd tqftpserv` using reviewed unit names. Do not print backing paths or data | QRTR sees modem; approved RFS service answers before MM; `tqftpserv` not competing; no `rmtfs` started for SDX55 | RFS accesses protected partitions, service conflict, or QRTR absent | stop test; `reboot -f`; preserve private logs; no retry until O5 review |
 | R3 | Owner approves the separate SIM-present read-only check below [V: SIM PIN policy §8.2] | [I] Recognized lock and physical SIM type, with the verified full PIN retry count | Missing approval, unsafe reader, failed preflight or unexpected state | Stop the session and record only the fixed stop reason |
 | R4 | After R3 passes with an unlocked SIM, obtain separate owner approval for registration and one SMS round trip below [V: MODEM-M5-DELTA §6] | [I] SMS listing succeeds and one test message and reply arrive | Failed preflight, missing approval, or listing, send or receive failure | Stop SMS attempts. Reboot only if the modem is wedged |
-| R5 | Owner enters APN in a test NetworkManager GSM profile; `nmcli connection up {{PROFILE}}`; `ip route`; `ping -c 3 1.1.1.1`; remove test profile unless owner authorizes retaining it | bearer routes via `mhi_hwip0` and traffic works with owner's plan | no bearer/wrong interface/unintended profile write | `nmcli connection down {{PROFILE}}`; remove profile; owner-approved userdata rollback; reboot |
+| R5 | Follow the data activation preflight below, then check `ip route` and `ping -c 3 1.1.1.1` after activation. Remove the test profile unless the owner approves retaining it | [I] Bearer routes via `mhi_hwip0` and traffic works with the owner's plan | Failed preflight, missing approval, PIN prompt, relock, activation failure, no bearer, wrong interface or unintended profile write | `nmcli connection down uuid {{PROFILE_UUID}}` if activated. Remove the test profile. Follow owner-approved userdata rollback and reboot if needed |
 | R6 | Follow GNSS-M5-PLAN R1-R6; don't run `qmicli` or another LOC client while MM owns the service | GNSS works via one chosen control stack and stops cleanly | competing LOC/QMI client or modem wake loop | stop GNSS; reboot; see GNSS plan |
 | R7 | After AUDIO-M5 passes, owner-approved call to a consenting non-emergency endpoint; check call state, uplink/downlink, speaker/earpiece, mute and hangup route | two-way audio, correct route switching/restoration, record IMS or fallback status | no audio, modem reset, stuck call or persistent route | end call; restore AUDIO plan's default UCM route; reboot only if modem is wedged |
 | R8 | Boot installed slot-B system normally (boot only); repeat R1-R3; compare flags with G1 | same results as RAM boot; flags unchanged | regression or slot-flag difference | stop; keep `boot_b` unchanged; follow M1b recovery instructions |
@@ -200,6 +200,26 @@ notes. Stop if a step would write a protected partition.
   only for the separately approved locked-state check.
   See [SIM PIN policy §7 and §8.2](../../docs/research/sim-pin-policy.md)
   and MODEM-M5-DELTA §6.
+- [V] On ModemManager 1.24.2's QMI UIM card-status path,
+  `UnlockRetries[sim-pin]` and `UnlockRetries[sim-puk]` are the reported
+  PIN1 and PUK1 attempts remaining for the selected application.
+  The UICC full budgets are PIN1 = 3 and PUK1 = 10.
+  See [ModemManager's QMI mapping](https://github.com/linux-mobile-broadband/ModemManager/blob/1.24.2/src/mm-broadband-modem-qmi.c#L1139-L1182)
+  and [ETSI TS 102 221 §11.1.9 and §11.1.13](https://www.etsi.org/deliver/etsi_ts/102200_102299/102221/13.00.00_60/ts_102221v130000p.pdf).
+  [I] Confirm that the installed SDX55/QRTR stack exposes the expected
+  counters with the approved reader. A modem-reported count is a live
+  preflight input, while the verified maximum is a separately established
+  reference for this SIM.
+- [I] Before R3, the owner verifies the PIN1 budget for the same SIM from
+  carrier documentation specific to that card or a trusted phone's
+  read-only counter showing the full count (3), for example after
+  successfully verifying or disabling the PIN there. Record a private
+  card alias, code type, verified maximum, evidence source and date
+  outside the repo, with no SIM identifiers or codes. Reverify after a card or
+  application change. For the later sheet-only PUK flow, establish PUK1
+  separately from card-specific carrier documentation or a trusted
+  read-only count showing 10. Leave an unverified maximum unknown. Keep
+  the live check mandatory and never spend a retry to establish a maximum.
 - [V] Approve the redacted reader before use. On the selected modem/SIM,
   start each live check by reading the `sim-pin` entry in
   `Modem.UnlockRetries` via an individual D-Bus property read. Stop if the
@@ -254,6 +274,33 @@ notes. Stop if a step would write a protected partition.
   test. If the card asks for a PUK, stop these gates and follow the
   separate owner-held, sheet-only PUK policy. A permanently blocked
   card requires carrier replacement. See SIM PIN policy §2.2 and §7 rules 6–7.
+
+#### R5 data activation preflight
+
+- [I] Obtain owner approval for the data test. In the RAM test session,
+  use a fresh GSM profile for the selected modem with the owner-approved
+  APN, `connection.autoconnect no` and `gsm.pin` unset. Keep other
+  GSM profiles inactive with autoconnect disabled. Run from a console
+  with external NetworkManager secret agents stopped for the test
+  (including GUI agents and `nmcli agent secret` / `nmcli agent all`).
+  Stop if that isolation or the absence of a stored PIN cannot be
+  established. Keep secret values out of the verification output.
+- [V] In NetworkManager 1.58, `--ask` enables nmcli prompts, and
+  `passwd-file` can supply secrets. Omit both and keep external agents
+  stopped so there is no source for a PIN. The modem backend can request a
+  PIN explicitly if the SIM relocks and can pass a configured PIN in
+  `Simple.Connect`. A `gsm.pin-flags` setting alone cannot enforce this
+  boundary. See [nmcli(1), connection up](https://github.com/NetworkManager/NetworkManager/blob/1.58.1/man/nmcli.xml#L847-L882)
+  and [the NetworkManager modem backend](https://github.com/NetworkManager/NetworkManager/blob/1.58.1/src/core/devices/wwan/nm-modem-broadband.c#L237-L316),
+  including [the unlock step](https://github.com/NetworkManager/NetworkManager/blob/1.58.1/src/core/devices/wwan/nm-modem-broadband.c#L616-L633).
+- [I] Immediately before activation, run the approved R3 redacted reader
+  on the same modem and SIM. Require a passing retry-count-first check
+  and `UnlockRequired = none`. Stop on any other result. Only then run
+  `nmcli connection up uuid {{PROFILE_UUID}} ifname {{MODEM_IFNAME}}`,
+  with the NetworkManager interface name resolved to the selected modem.
+  If the SIM relocks, a prompt appears or activation fails, stop and
+  cancel any pending activation or tear down the active test connection.
+  Leave any prompt unanswered and record only the fixed stop reason.
 
 ## 8. Open [I]s
 
