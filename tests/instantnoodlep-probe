@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -187,6 +188,15 @@ def make_dtb(parent, name="base", text=DTS):
     return output
 
 
+def make_arm64_kernel(path, image_size=0x200000):
+    """A synthetic arm64 Image header; it is packed, never executed."""
+    header = bytearray(0x100)
+    struct.pack_into("<Q", header, 0x10, image_size)
+    struct.pack_into("<I", header, 0x38, 0x644D5241)
+    path.write_bytes(bytes(header) + b"synthetic arm64 kernel, not executed\n")
+    return path
+
+
 def builder_args(kernel, dtb, key, rootfs, boot, out):
     return [
         str(BUILDER),
@@ -258,6 +268,31 @@ def test_pure(work):
     raises(probe.BuildError,
            lambda: probe.check_image_sizes(1, probe.BOOT_IMAGE_MAX, 1),
            "conservative")
+    require(probe.image_size_ceiling(probe.PROBE_RAMDISK_BYTES) == 0x2b60000,
+            "the ARM64 ceiling does not reproduce the observed boot boundary")
+    require(probe.image_size_ceiling(probe.PROBE_RAMDISK_BYTES - probe.PAGE) >
+            probe.image_size_ceiling(probe.PROBE_RAMDISK_BYTES),
+            "the ARM64 ceiling does not grow when the ramdisk shrinks")
+    probe.check_arm64_image_ceiling(0x2b60000, probe.PROBE_RAMDISK_BYTES)
+    raises(probe.BuildError,
+           lambda: probe.check_arm64_image_ceiling(
+               0x2b70000, probe.PROBE_RAMDISK_BYTES), "ABL ceiling")
+    raises(probe.BuildError, lambda: probe.image_size_ceiling(0), "positive")
+    arm_header = bytearray(0x100)
+    struct.pack_into("<Q", arm_header, 0x10, 0x2b60000)
+    struct.pack_into("<I", arm_header, 0x38, 0x644D5241)
+    arm = work / "Image.header"
+    arm.write_bytes(bytes(arm_header))
+    require(probe.arm64_image_size(arm) == 0x2b60000,
+            "plain arm64 image_size was not read")
+    arm_gz = work / "Image.header.gz"
+    arm_gz.write_bytes(gzip.compress(bytes(arm_header)))
+    require(probe.arm64_image_size(arm_gz) == 0x2b60000,
+            "gzip arm64 image_size was not read")
+    require(probe.arm64_image_size(gz) is None,
+            "a non-arm64 gzip kernel reported an image_size")
+    require(probe.arm64_image_size(plain) is None,
+            "a non-arm64 kernel reported an image_size")
     outputs = probe.artifact_paths(Path("out/boot.img"))
     require(outputs["dtb"] == Path("out/boot.probe.dtb"),
             "probe DTB path does not derive from --out")
@@ -617,6 +652,135 @@ def test_keep_remoteproc(work, private, public):
     print("ok - --keep-remoteproc keeps one remote processor and disables the rest")
 
 
+def test_manifest_and_report(work, private, public):
+    kernel = make_arm64_kernel(work / "Image.dummy")
+    global OVERLAY
+    OVERLAY = make_overlay(work)
+    dtb = make_dtb(work, "manifest")
+    rootfs = make_rootfs(work / "input")
+    out = Path("output/remove-node.img")
+    result = call_builder(
+        *builder_args(kernel, dtb, public, rootfs, 2, out),
+        "--remove-node", "/soc@0/nested", cwd=work)
+    require(result.returncode == 0,
+            f"manifest build failed: {result.stderr}\n{result.stdout}")
+    image = work / out
+    paths = probe.artifact_paths(image)
+    manifest = json.loads(paths["manifest"].read_text())
+
+    require(manifest["inputs"]["kernel"]["sha256"] == probe.sha256(kernel),
+            "manifest kernel input hash is wrong")
+    require(manifest["inputs"]["dtb"]["sha256"] == probe.sha256(dtb),
+            "manifest DTB input hash is wrong")
+    require(manifest["inputs"]["stock_overlay"]["sha256"] ==
+            probe.sha256(OVERLAY), "manifest overlay input hash is wrong")
+    require(manifest["inputs"]["shared_init"]["sha256"] ==
+            probe.sha256(UPSTREAM / "initramfs/init"),
+            "manifest shared init hash is wrong")
+    require(manifest["packer"]["sha256"] == probe.sha256(BUILDER),
+            "manifest packer hash is wrong")
+    require(manifest["outputs"]["boot"]["sha256"] == probe.sha256(image),
+            "manifest output hash is wrong")
+    require(manifest["output_sha256"] == probe.sha256(image),
+            "manifest top-level output hash is wrong")
+
+    require(set(manifest["flags"]) == {
+        "boot", "root", "luks2", "touch_unlock", "debug_shell", "typec",
+        "keep_remoteproc", "remove_node", "ufdt_apply", "cmdline"},
+        "manifest does not record every flag")
+    require(manifest["flags"]["boot"] == 2 and
+            manifest["flags"]["root"] == "none" and
+            manifest["flags"]["luks2"] is False and
+            manifest["flags"]["touch_unlock"] is False and
+            manifest["flags"]["debug_shell"] is False and
+            manifest["flags"]["typec"] is False and
+            manifest["flags"]["keep_remoteproc"] == [] and
+            manifest["flags"]["remove_node"] == ["/soc@0/nested"] and
+            manifest["flags"]["ufdt_apply"] is False,
+            f"manifest flags are wrong: {manifest['flags']}")
+
+    summary = manifest["dtb_change_summary"]
+    require("/soc@0/nested" in summary["removed_nodes"],
+            "manifest does not list the removed node")
+    require("/soc@0/nested/remoteproc@8300000" in summary["removed_nodes"],
+            "manifest does not list the removed child node")
+    require(not probe.node_present(paths["dtb"], "/soc@0/nested"),
+            "the removed node survived in the probe DTB")
+    require(f"{probe.USB_NODE}:usb-role-switch" in
+            summary["removed_properties"],
+            "manifest does not list the removed role-switch property")
+    require(f"/soc@0/remoteproc@4080000:status" in
+            summary["changed_properties"],
+            "manifest does not list a changed remoteproc status")
+    require("/__ovl_sink__" in summary["added_nodes"],
+            "manifest does not list the overlay sink node")
+    require("/:oplus,dtsi_no" in summary["added_properties"],
+            "manifest does not list an added root property")
+    kinds = [change["kind"] for change in manifest["dtb_changes"]]
+    require("node-removed" in kinds and "property-removed" in kinds and
+            "property-changed" in kinds and "node-added" in kinds and
+            "property-added" in kinds,
+            f"manifest DTB change kinds are incomplete: {sorted(set(kinds))}")
+    status = [change for change in manifest["dtb_changes"]
+              if change["kind"] == "property-changed" and
+              change["node"] == "/soc@0/remoteproc@4080000" and
+              change["property"] == "status"]
+    require(len(status) == 1 and status[0]["was"] == '"okay"' and
+            status[0]["now"] == '"disabled"',
+            f"manifest does not record the old and new status: {status}")
+
+    ramdisk_bytes = paths["ramdisk"].stat().st_size
+    ceiling = manifest["image_size_ceiling"]
+    require(ceiling["checked"] is True, "manifest did not check image_size")
+    require(ceiling["arm64_image_size"] == 0x200000,
+            "manifest arm64 image_size is wrong")
+    require(ceiling["bytes"] == probe.image_size_ceiling(ramdisk_bytes),
+            "manifest image ceiling does not follow the ramdisk size")
+    require(ceiling["evidence"].startswith("[I]"),
+            "manifest image ceiling lacks [I] evidence")
+
+    report = call_builder(BUILDER, "--dtb", dtb, "--report", image, cwd=work)
+    require(report.returncode == 0, f"--report failed: {report.stderr}")
+    require("DTB report:" in report.stdout, "report has no heading")
+    require("node removed: /soc@0/nested" in report.stdout,
+            f"report does not show the removed node: {report.stdout}")
+    require(f"property removed: {probe.USB_NODE}:usb-role-switch" in
+            report.stdout, "report does not show the removed property")
+    require("property changed: /soc@0/remoteproc@4080000:status" in
+            report.stdout, "report does not show a changed property")
+    require(probe.extract_packed_dtb(image) == paths["dtb"].read_bytes(),
+            "the packed boot image DTB differs from the published probe DTB")
+
+    report = call_builder(BUILDER, "--dtb", dtb, "--report", paths["dtb"],
+                          cwd=work)
+    require(report.returncode == 0 and
+            "node removed: /soc@0/nested" in report.stdout,
+            "report from a flat DTB failed")
+    report = call_builder(BUILDER, "--dtb", dtb, "--report", dtb, cwd=work)
+    require(report.returncode == 0 and "no DTB differences" in report.stdout,
+            "report did not say two identical DTBs are equal")
+    report = call_builder(BUILDER, "--report", image, cwd=work)
+    require(report.returncode != 0 and "--report needs --dtb" in report.stderr,
+            "report without an input DTB was not refused")
+
+    result = call_builder(*builder_args(
+        kernel, dtb, public, rootfs, 2, "output/remove-refused.img"),
+        "--remove-node", "/soc@0/missing", cwd=work)
+    require(result.returncode != 0 and "names no node" in result.stderr,
+            f"unknown --remove-node was not refused: {result.stderr}")
+    result = call_builder(*builder_args(
+        kernel, dtb, public, rootfs, 2, "output/remove-root.img"),
+        "--remove-node", "/", cwd=work)
+    require(result.returncode != 0 and "absolute node path" in result.stderr,
+            f"--remove-node / was not refused: {result.stderr}")
+    result = call_builder(*builder_args(
+        kernel, dtb, public, rootfs, 2, "output/remove-sink.img"),
+        "--remove-node", "/__ovl_sink__", cwd=work)
+    require(result.returncode != 0 and "overlay sink" in result.stderr,
+            f"--remove-node on the sink was not refused: {result.stderr}")
+    print("ok - manifest hashes, flags, DTB changes, size ceiling and --report")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="instantnoodlep-probe-test-") as temp:
         work = Path(temp)
@@ -673,6 +837,9 @@ def main():
             keep_work = work / "keep"
             keep_work.mkdir()
             test_keep_remoteproc(keep_work, *key)
+            manifest_work = work / "manifest"
+            manifest_work.mkdir()
+            test_manifest_and_report(manifest_work, *key)
         else:
             reasons = []
             if dt_tools:
