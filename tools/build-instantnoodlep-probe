@@ -51,14 +51,32 @@ The 64 MiB image cap is [I], a conservative limit until stage 0 records the
 IN2023 boot partition size. It is not a measured device limit. The separate
 kernel/DTB size check follows the ABL load model in
 docs/research/abl-kernel-size.md (Q/ BootLinux.c) and
-device/instantnoodlep/BRINGUP-M1-PLAN.md 5.2.
+device/instantnoodlep/BRINGUP-M1-PLAN.md 5.2. The arm64 ImageSize ceiling is
+computed per ramdisk size from the formula in device/instantnoodlep/
+KERNEL-SIZE.md; its reserved-region end is [I], back-solved from the observed
+boot boundary and not measured on the phone. Because the ceiling is an
+inference that sits exactly on the image_size that boots today, exceeding it
+is only a warning by default: the warning goes to stderr and the result is
+recorded in the manifest as image_size_ceiling.exceeded. The new
+--enforce-size-ceiling flag turns the warning into a refusal.
+
+--remove-node PATH deletes a node and its subnodes before the probe edits;
+the change is recorded in the manifest. --report IMAGE prints the DTB
+differences between --dtb and the DTB packed in IMAGE (a boot image or a flat
+DTB) and writes nothing.
+--enforce-size-ceiling turns the arm64 image_size ceiling warning into a hard
+refusal; it is new, and the ceiling it enforces is [I] (see above).
 For OUT.img, the other outputs are OUT.probe.dtb, OUT.initramfs.cpio.gz,
-OUT.manifest.json and OUT.SHA256SUMS. Existing outputs are never overwritten.
-The last stdout line is a RAM-boot command template; this tool never runs it.
+OUT.manifest.json and OUT.SHA256SUMS. The manifest records the packer hash,
+every build flag, input hashes, the header read-back, every DTB change, the
+per-ramdisk size ceiling and the output hash. Existing outputs are never
+overwritten. The last stdout line is a RAM-boot command template; this tool
+never runs it.
 """
 
 import argparse
 import base64
+import gzip
 import hashlib
 import json
 import os
@@ -96,6 +114,26 @@ SIZE_LIMIT_EVIDENCE = "[I] conservative cap; IN2023 boot partition size is not m
 # page, Q/BootLinux.c:207-209) and rejects a larger post-overlay DTB
 # (Q/BootLinux.c:400-405).
 DTB_LOAD_GAP = 2 * 1024 * 1024 + PAGE
+# arm64 Image header: image_size at 0x10, magic "ARM\x64" at 0x38
+# (CodeLinaro QcomModulePkg/Include/Library/BootImage.h:298-309).
+ARM64_IMAGE_MAGIC = 0x644D5241
+ARM64_IMAGE_SIZE_OFFSET = 0x10
+ARM64_IMAGE_MAGIC_OFFSET = 0x38
+BOOT_MAGIC = b"ANDROID!"
+FDT_MAGIC = 0xD00DFEED
+# ABL's decompressed-image guard for instantnoodlep. The public fallback
+# (KernelEndAddr 0x05600000, KernelLoadAddr 0x00080000) is far above the
+# observed boundary, so the value here is back-solved from the phone result
+# in device/instantnoodlep/KERNEL-SIZE.md: with the 7,867,486-byte probe
+# ramdisk, image_size 0x2b60000 boots and 0x2b70000 does not. The lower end
+# of the inferred reserved-region range (0x3563000) gives exactly 0x2b60000.
+# [I] This is an inference, not a measurement on the phone.
+PROBE_RAMDISK_BYTES = 7_867_486
+KERNEL_LOAD_ADDR = 0x00080000
+KERNEL_END_ADDR = 0x03563000
+IMAGE_CEILING_EVIDENCE = (
+    "[I] back-solved from the observed 0x2b60000/0x2b70000 boot boundary in "
+    "device/instantnoodlep/KERNEL-SIZE.md; not measured on the phone")
 # Q's ABL never reads the header's addr fields; it computes load addresses
 # from the reserved kernel region (Q/BootLinux.c:141-217,876-879) with PCD
 # defaults KernelLoadAddress 0x00080000 and RamdiskEndAddress 0x05600000
@@ -127,6 +165,10 @@ class BuildError(Exception):
     """An input or constructed artifact failed a required gate."""
 
 
+class UsageError(BuildError):
+    """The command line itself is wrong (exit code 2, as argparse uses)."""
+
+
 def run(args, *, cwd=None, data=None):
     result = subprocess.run(
         [str(a) for a in args], cwd=cwd, input=data,
@@ -144,6 +186,15 @@ def sha256(path):
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def input_entry(path):
+    path = Path(path)
+    return {
+        "file": path.name,
+        "bytes": path.stat().st_size,
+        "sha256": sha256(path),
+    }
 
 
 def validate_public_key(path):
@@ -532,6 +583,236 @@ def fdt_phandles(path):
             raise BuildError(f"bad FDT token {token} in {path}")
 
 
+def fdt_bytes(source):
+    """Return a flattened device tree as bytes from a path or a bytes value."""
+    if isinstance(source, (bytes, bytearray)):
+        return bytes(source)
+    return Path(source).read_bytes()
+
+
+def fdt_cstring(blob, offset, limit):
+    end = blob.find(b"\0", offset, limit)
+    if end < 0:
+        raise BuildError("unterminated string in a flattened device tree")
+    return blob[offset:end]
+
+
+def parse_fdt(source):
+    """Parse a flattened device tree into {node path: {property: raw bytes}}.
+
+    The walk covers the structure block only; the memory reserve map is not
+    part of the comparison because the packer never touches it.
+    """
+    blob = fdt_bytes(source)
+    if len(blob) < 40:
+        raise BuildError("not a flattened device tree: header is truncated")
+    (magic, total, off_struct, off_strings) = struct.unpack_from(">4I", blob, 0)
+    if magic != FDT_MAGIC:
+        raise BuildError("not a flattened device tree")
+    if total > len(blob):
+        raise BuildError("flattened device tree is truncated")
+    nodes = {}
+    stack = []
+    pos = off_struct
+    while True:
+        if pos + 4 > total:
+            raise BuildError("flattened device tree structure is truncated")
+        (token,) = struct.unpack_from(">I", blob, pos)
+        pos += 4
+        if token == 1:  # FDT_BEGIN_NODE
+            name = fdt_cstring(blob, pos, total).decode("utf-8", "replace")
+            pos = (blob.index(b"\0", pos, total) + 4) & ~3
+            path = "/" if not stack else stack[-1].rstrip("/") + "/" + name
+            if path in nodes:
+                raise BuildError(f"duplicate device tree node: {path}")
+            nodes[path] = {}
+            stack.append(path)
+        elif token == 3:  # FDT_PROP
+            length, name_off = struct.unpack_from(">II", blob, pos)
+            pos += 8
+            name = fdt_cstring(blob, off_strings + name_off, total).decode(
+                "utf-8", "replace")
+            value = blob[pos:pos + length]
+            if len(value) != length:
+                raise BuildError("flattened device tree property is truncated")
+            if not stack:
+                raise BuildError("flattened device tree property outside a node")
+            nodes[stack[-1]][name] = value
+            pos = (pos + length + 3) & ~3
+        elif token == 2:  # FDT_END_NODE
+            if not stack:
+                raise BuildError("unbalanced flattened device tree")
+            stack.pop()
+        elif token == 4:  # FDT_NOP
+            continue
+        elif token == 9:  # FDT_END
+            if stack:
+                raise BuildError("unterminated node in a flattened device tree")
+            return nodes
+        else:
+            raise BuildError(f"bad FDT token {token} in a flattened device tree")
+
+
+def format_fdt_value(value):
+    """Render a property value for a manifest or a report."""
+    if not value:
+        return "<empty>"
+    if value.endswith(b"\0"):
+        parts = value[:-1].split(b"\0")
+        if all(part and all(32 <= byte < 127 or byte in (9, 10, 13)
+                            for byte in part) for part in parts):
+            return ", ".join('"' + part.decode("ascii") + '"'
+                             for part in parts)
+    text = value.rstrip(b"\0")
+    if text and all(32 <= byte < 127 or byte in (9, 10, 13) for byte in text):
+        return '"' + text.decode("ascii") + '"'
+    if len(value) % 4 == 0:
+        cells = struct.unpack(">" + "I" * (len(value) // 4), value)
+        return "<" + " ".join(f"0x{cell:x}" for cell in cells) + ">"
+    return "0x" + value.hex()
+
+
+def diff_fdt(before, after):
+    """Every node and property difference between two flattened trees."""
+    old = parse_fdt(before)
+    new = parse_fdt(after)
+    changes = []
+    for path in old:
+        if path not in new:
+            changes.append({"kind": "node-removed", "node": path})
+    for path in new:
+        if path not in old:
+            changes.append({"kind": "node-added", "node": path})
+    for path, props in old.items():
+        if path not in new:
+            continue
+        for name, value in props.items():
+            if name not in new[path]:
+                changes.append({
+                    "kind": "property-removed",
+                    "node": path,
+                    "property": name,
+                    "was": format_fdt_value(value),
+                })
+            elif new[path][name] != value:
+                changes.append({
+                    "kind": "property-changed",
+                    "node": path,
+                    "property": name,
+                    "was": format_fdt_value(value),
+                    "now": format_fdt_value(new[path][name]),
+                })
+        for name, value in new[path].items():
+            if name not in props:
+                changes.append({
+                    "kind": "property-added",
+                    "node": path,
+                    "property": name,
+                    "now": format_fdt_value(value),
+                })
+    return changes
+
+
+def summarize_dtb_changes(changes):
+    summary = {
+        "removed_nodes": [],
+        "added_nodes": [],
+        "removed_properties": [],
+        "added_properties": [],
+        "changed_properties": [],
+    }
+    for change in changes:
+        kind = change["kind"]
+        if kind == "node-removed":
+            summary["removed_nodes"].append(change["node"])
+        elif kind == "node-added":
+            summary["added_nodes"].append(change["node"])
+        elif kind == "property-removed":
+            summary["removed_properties"].append(
+                f"{change['node']}:{change['property']}")
+        elif kind == "property-added":
+            summary["added_properties"].append(
+                f"{change['node']}:{change['property']}")
+        elif kind == "property-changed":
+            summary["changed_properties"].append(
+                f"{change['node']}:{change['property']}")
+    return summary
+
+
+def describe_dtb_change(change):
+    kind = change["kind"]
+    if kind == "node-removed":
+        return f"node removed: {change['node']}"
+    if kind == "node-added":
+        return f"node added: {change['node']}"
+    if kind == "property-removed":
+        return (f"property removed: {change['node']}:{change['property']} "
+                f"(was {change['was']})")
+    if kind == "property-added":
+        return (f"property added: {change['node']}:{change['property']} "
+                f"= {change['now']}")
+    if kind == "property-changed":
+        return (f"property changed: {change['node']}:{change['property']} "
+                f"{change['was']} -> {change['now']}")
+    raise BuildError(f"unknown DTB change kind: {kind}")
+
+
+def extract_packed_dtb(path):
+    """Return the DTB from a boot image (or a plain DTB) as bytes."""
+    blob = Path(path).read_bytes()
+    if blob[:4] == struct.pack(">I", FDT_MAGIC):
+        return blob
+    if blob[:8] != BOOT_MAGIC:
+        raise BuildError("--report expects a boot image or a flattened DTB")
+    if len(blob) < 1660:
+        raise BuildError("boot image header is truncated")
+    (page,) = struct.unpack_from("<I", blob, 36)
+    if page == 0 or page & (page - 1):
+        raise BuildError("boot image has an invalid page size")
+    (kernel_size,) = struct.unpack_from("<I", blob, 8)
+    (ramdisk_size,) = struct.unpack_from("<I", blob, 16)
+    (second_size,) = struct.unpack_from("<I", blob, 24)
+    (header_version,) = struct.unpack_from("<I", blob, 40)
+    if header_version < 2:
+        raise BuildError("boot image has no appended DTB (header v2 is required)")
+    (recovery_dtbo_size,) = struct.unpack_from("<I", blob, 1632)
+    (dtb_size,) = struct.unpack_from("<I", blob, 1648)
+    pages = 1 + sum((size + page - 1) // page for size in
+                    (kernel_size, ramdisk_size, second_size, recovery_dtbo_size))
+    offset = pages * page
+    if offset + dtb_size > len(blob):
+        raise BuildError("boot image DTB is outside the file")
+    return blob[offset:offset + dtb_size]
+
+
+def report_dtb(input_dtb, packed_image):
+    """Print the DTB differences between an input DTB and a packed image."""
+    input_path = Path(input_dtb)
+    packed_path = Path(packed_image)
+    if not input_path.is_file():
+        raise BuildError(f"--dtb must name a file: {input_path}")
+    if not packed_path.is_file():
+        raise BuildError(f"--report must name an existing image: {packed_path}")
+    packed_dtb = extract_packed_dtb(packed_path)
+    changes = diff_fdt(input_path, packed_dtb)
+    print(f"DTB report: {input_path.name} -> {packed_path.name}")
+    if not changes:
+        print("no DTB differences")
+        return changes
+    for change in changes:
+        print("- " + describe_dtb_change(change))
+    summary = summarize_dtb_changes(changes)
+    print(
+        "summary: {r} node(s) removed, {a} added, "
+        "{rp} property removed, {ap} added, {cp} changed".format(
+            r=len(summary["removed_nodes"]),
+            a=len(summary["added_nodes"]),
+            rp=len(summary["removed_properties"]),
+            ap=len(summary["added_properties"]),
+            cp=len(summary["changed_properties"])))
+    return changes
+
+
 def overlay_labels(overlay):
     text = run(["fdtget", "-p", overlay, "/__fixups__"]).decode(
         "utf-8", "replace")
@@ -594,9 +875,24 @@ def check_overlay_applies(ufdt_apply, dtb, overlay, work):
         raise BuildError("post-overlay DTB exceeds ABL's 2 MiB DTB window")
 
 
-def make_probe_dtb(source, output, boot, labels, typec=False, keep=()):
+def remove_dtb_node(dtb, node):
+    """Delete one node and its subnodes with fdtput -r --remove."""
+    if not node.startswith("/") or node == "/":
+        raise BuildError("--remove-node needs an absolute node path below the root")
+    if node == SINK or node.startswith(SINK + "/") or \
+            node == SYMBOLS or node.startswith(SYMBOLS + "/"):
+        raise BuildError(f"--remove-node must not name the packer's overlay sink: {node}")
+    if not node_present(dtb, node):
+        raise BuildError(f"--remove-node names no node: {node}")
+    run(["fdtput", "-r", dtb, node])
+
+
+def make_probe_dtb(source, output, boot, labels, typec=False, keep=(),
+                   remove_nodes=()):
     require_identity(source)
     shutil.copyfile(source, output)
+    for node in remove_nodes:
+        remove_dtb_node(output, node)
     if not typec:
         run(["fdtput", "-t", "s", output, USB_NODE, "dr_mode", "peripheral"])
         if property_present(output, USB_NODE, "usb-role-switch"):
@@ -631,7 +927,68 @@ def kernel_image_size(path):
     return path.stat().st_size
 
 
-def check_image_sizes(kernel_size, ramdisk_size, dtb_size, kernel_image=None):
+def arm64_image_size(path):
+    """Read the arm64 Image header's image_size, or return None.
+
+    The kernel may be a plain Image or Image.gz. ABL checks the header field
+    at offset 0x10 after decompression (CodeLinaro BootImage.h:298-309),
+    not the compressed byte count.
+    """
+    path = Path(path)
+    with path.open("rb") as stream:
+        is_gzip = stream.read(2) == b"\x1f\x8b"
+    if is_gzip:
+        try:
+            with gzip.open(path, "rb") as stream:
+                header = stream.read(0x40)
+        except OSError as error:
+            raise BuildError(f"cannot read the gzip kernel header: {error}") from error
+    else:
+        with path.open("rb") as stream:
+            header = stream.read(0x40)
+    if len(header) < ARM64_IMAGE_MAGIC_OFFSET + 4:
+        return None
+    magic = struct.unpack_from("<I", header, ARM64_IMAGE_MAGIC_OFFSET)[0]
+    if magic != ARM64_IMAGE_MAGIC:
+        return None
+    return struct.unpack_from("<Q", header, ARM64_IMAGE_SIZE_OFFSET)[0]
+
+
+def image_size_ceiling(ramdisk_size):
+    """ABL's arm64 image_size ceiling for a given ramdisk size.
+
+    Q/ checks ImageSize <= DeviceTreeLoadAddr - KernelLoadAddr, and
+    DeviceTreeLoadAddr is KernelEndAddr minus the page-aligned ramdisk and
+    the 2 MiB + page DTB gap (KERNEL-SIZE.md section 2). The reserved-region
+    end is the [I] value back-solved from the phone's boot boundary.
+    """
+    if ramdisk_size <= 0:
+        raise BuildError("ramdisk size must be positive")
+    return (KERNEL_END_ADDR - padded(ramdisk_size + PAGE)
+            - DTB_LOAD_GAP - KERNEL_LOAD_ADDR)
+
+
+def check_arm64_image_ceiling(image_size, ramdisk_size, enforce=False):
+    """Return the ABL ceiling for image_size, refusing only when enforce.
+
+    The ceiling is [I] (back-solved, not measured), and the image_size that
+    boots today sits exactly on it, so exceeding it is a warning by default;
+    the caller records the result in the manifest. --enforce-size-ceiling
+    makes this a hard refusal.
+    """
+    if image_size <= 0:
+        raise BuildError("arm64 image_size must be positive")
+    limit = image_size_ceiling(ramdisk_size)
+    if image_size > limit and enforce:
+        raise BuildError(
+            f"arm64 image_size {image_size} (0x{image_size:x}) exceeds the "
+            f"{limit} (0x{limit:x}) ABL ceiling for a {ramdisk_size}-byte "
+            f"ramdisk; {IMAGE_CEILING_EVIDENCE}")
+    return limit
+
+
+def check_image_sizes(kernel_size, ramdisk_size, dtb_size, kernel_image=None,
+                      kernel_header_size=None, enforce_size_ceiling=False):
     if kernel_size <= 0 or ramdisk_size <= 0 or dtb_size <= 0:
         raise BuildError("kernel, initramfs and DTB must all be non-empty")
     if kernel_image is None:
@@ -641,6 +998,9 @@ def check_image_sizes(kernel_size, ramdisk_size, dtb_size, kernel_image=None):
             f"DTB is {dtb_size} bytes; ABL reserves only {DTB_LOAD_GAP} "
             "(2 MiB + one page) below the ramdisk for it "
             "(Q/BootLinux.c:207-209,400-405)")
+    if kernel_header_size is not None:
+        check_arm64_image_ceiling(kernel_header_size, ramdisk_size,
+                                  enforce=enforce_size_ceiling)
     used = kernel_image + padded(ramdisk_size + PAGE) + DTB_LOAD_GAP
     if used > KERNEL_REGION:
         raise BuildError(
@@ -768,6 +1128,19 @@ def artifact_paths(out):
 
 
 def build(args):
+    required = (
+        ("--kernel", args.kernel),
+        ("--dtb", args.dtb),
+        ("--ssh-key", args.ssh_key),
+        ("--mkbootimg", args.mkbootimg),
+        ("--omarchy-mobile", args.omarchy_mobile),
+        ("--initramfs-root", args.initramfs_root),
+        ("--stock-overlay", args.stock_overlay),
+        ("--out", args.out),
+    )
+    missing = [name for name, value in required if value is None]
+    if missing:
+        raise UsageError("missing required argument(s): " + ", ".join(missing))
     if args.boot not in (1, 2):
         raise BuildError("--boot must be 1 (UFS disabled) or 2 (UFS enabled)")
     if args.root not in ("none", "userdata"):
@@ -839,16 +1212,33 @@ def build(args):
         work = Path(temp)
         staged = {name: work / path.name for name, path in paths.items()}
         make_probe_dtb(args.dtb, staged["dtb"], args.boot, labels, args.typec,
-                       tuple(args.keep_remoteproc))
+                       tuple(args.keep_remoteproc), tuple(args.remove_node))
+        dtb_changes = diff_fdt(args.dtb, staged["dtb"])
+        dtb_change_summary = summarize_dtb_changes(dtb_changes)
         if args.ufdt_apply is not None:
             check_overlay_applies(args.ufdt_apply, staged["dtb"],
                                   args.stock_overlay, work)
         build_initramfs(args.initramfs_root, shared_init, args.ssh_key,
                         staged["ramdisk"], work, args.root, luks2=args.luks2,
                         touch_unlock=args.touch_unlock)
+        header_image_size = arm64_image_size(args.kernel)
         expected_size = check_image_sizes(
             args.kernel.stat().st_size, staged["ramdisk"].stat().st_size,
-            staged["dtb"].stat().st_size, kernel_image_size(args.kernel))
+            staged["dtb"].stat().st_size, kernel_image_size(args.kernel),
+            header_image_size, args.enforce_size_ceiling)
+        ramdisk_bytes = staged["ramdisk"].stat().st_size
+        ceiling = (None if header_image_size is None
+                   else image_size_ceiling(ramdisk_bytes))
+        ceiling_exceeded = (None if header_image_size is None
+                            else header_image_size > ceiling)
+        if ceiling_exceeded:
+            print(
+                f"warning: arm64 image_size {header_image_size} "
+                f"(0x{header_image_size:x}) exceeds the {ceiling} "
+                f"(0x{ceiling:x}) ABL ceiling for a {ramdisk_bytes}-byte "
+                f"ramdisk; {IMAGE_CEILING_EVIDENCE}. The build continues; "
+                "pass --enforce-size-ceiling to refuse it",
+                file=sys.stderr)
         pack_boot(args.mkbootimg, args.kernel, staged["ramdisk"],
                   staged["dtb"], staged["boot"], cmdline)
         if staged["boot"].stat().st_size != expected_size:
@@ -874,7 +1264,40 @@ def build(args):
                 "sha256": sha256(staged[name]),
             }
         manifest = {
+            "schema": "omamobile-instantnoodlep-boot-manifest/v1",
             "device": "instantnoodlep",
+            "packer": input_entry(Path(__file__)),
+            "flags": {
+                "boot": args.boot,
+                "root": args.root,
+                "luks2": args.luks2,
+                "touch_unlock": args.touch_unlock,
+                "debug_shell": args.debug_shell,
+                "typec": args.typec,
+                "keep_remoteproc": sorted(args.keep_remoteproc),
+                "remove_node": list(args.remove_node),
+                "ufdt_apply": args.ufdt_apply is not None,
+                "enforce_size_ceiling": args.enforce_size_ceiling,
+                "cmdline": cmdline,
+            },
+            "inputs": {
+                "kernel": input_entry(args.kernel),
+                "dtb": input_entry(args.dtb),
+                "stock_overlay": input_entry(args.stock_overlay),
+                "ssh_key": input_entry(args.ssh_key),
+                "shared_init": {
+                    "file": "initramfs/init",
+                    "sha256": sha256(shared_init),
+                },
+                "mkbootimg": input_entry(args.mkbootimg),
+                "ufdt_apply": (input_entry(args.ufdt_apply)
+                               if args.ufdt_apply is not None else None),
+                "initramfs_root": {
+                    "name": args.initramfs_root.name,
+                    "note": "directory tree; its effect is covered by the "
+                            "ramdisk output hash",
+                },
+            },
             "boot": args.boot,
             "root": args.root,
             "luks2": args.luks2,
@@ -882,11 +1305,30 @@ def build(args):
             "debug_shell": args.debug_shell,
             "keep_remoteproc": sorted(args.keep_remoteproc),
             "header": info,
+            "dtb_changes": dtb_changes,
+            "dtb_change_summary": dtb_change_summary,
+            "image_size_ceiling": {
+                "checked": header_image_size is not None,
+                "arm64_image_size": header_image_size,
+                "bytes": ceiling,
+                "exceeded": ceiling_exceeded,
+                "enforced": args.enforce_size_ceiling,
+                "ramdisk_bytes": ramdisk_bytes,
+                "kernel_end_addr": KERNEL_END_ADDR,
+                "kernel_load_addr": KERNEL_LOAD_ADDR,
+                "dtb_load_gap": DTB_LOAD_GAP,
+                "page_size": PAGE,
+                "probe_ramdisk_bytes": PROBE_RAMDISK_BYTES,
+                "formula": "kernel_end_addr - round_page(ramdisk_bytes + "
+                           "page_size) - dtb_load_gap - kernel_load_addr",
+                "evidence": IMAGE_CEILING_EVIDENCE,
+            },
             "boot_image_limit": {
                 "bytes": BOOT_IMAGE_MAX,
                 "evidence": SIZE_LIMIT_EVIDENCE,
             },
             "outputs": outputs,
+            "output_sha256": outputs["boot"]["sha256"],
             "shared_init_sha256": sha256(shared_init),
             "stock_overlay": {
                 "sha256": sha256(args.stock_overlay),
@@ -911,22 +1353,22 @@ def build(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--kernel", type=Path, required=True)
-    parser.add_argument("--dtb", type=Path, required=True,
+    parser.add_argument("--kernel", type=Path)
+    parser.add_argument("--dtb", type=Path,
                         help="original instantnoodlep DTB; it is never modified")
-    parser.add_argument("--ssh-key", type=Path, required=True,
+    parser.add_argument("--ssh-key", type=Path,
                         help="one OpenSSH public key, never a private key")
-    parser.add_argument("--mkbootimg", type=Path, required=True,
+    parser.add_argument("--mkbootimg", type=Path,
                         help="AOSP mkbootimg.py with sibling unpack_bootimg.py")
-    parser.add_argument("--omarchy-mobile", type=Path, required=True,
+    parser.add_argument("--omarchy-mobile", type=Path,
                         help="upstream checkout containing initramfs/init")
-    parser.add_argument("--initramfs-root", type=Path, required=True,
+    parser.add_argument("--initramfs-root", type=Path,
                         help="prepared offline aarch64 Alpine root directory")
-    parser.add_argument("--stock-overlay", type=Path, required=True,
+    parser.add_argument("--stock-overlay", type=Path,
                         help="the stock dtbo entry ABL applies (entry 16)")
     parser.add_argument("--ufdt-apply", type=Path,
                         help="optional libufdt ufdt_apply_overlay for an offline apply check")
-    parser.add_argument("--boot", type=int, required=True,
+    parser.add_argument("--boot", type=int,
                         help="1 disables UFS; 2 enables UFS")
     parser.add_argument("--root", default="none",
                         help="none (RAM probe) or userdata: tethered M2, hand over "
@@ -945,11 +1387,32 @@ def main(argv=None):
                         metavar="ADDR",
                         help="keep remoteproc@ADDR as the kernel DTB has it "
                              "(must be okay); repeatable")
-    parser.add_argument("--out", type=Path, required=True,
+    parser.add_argument("--remove-node", action="append", default=[],
+                        metavar="PATH",
+                        help="remove PATH and its subnodes from the probe DTB; "
+                             "repeatable")
+    parser.add_argument("--enforce-size-ceiling", action="store_true",
+                        help="refuse instead of warn when the arm64 "
+                             "image_size exceeds the [I] ABL ceiling "
+                             "(new flag; the default is a warning and a "
+                             "manifest record)")
+    parser.add_argument("--report", type=Path, metavar="IMAGE",
+                        help="print the DTB differences between --dtb and the "
+                             "DTB in IMAGE (a boot image or a flat DTB); no "
+                             "image is built or written")
+    parser.add_argument("--out", type=Path,
                         help="new boot.img path; sibling artifacts derive from its name")
     args = parser.parse_args(argv)
     try:
+        if args.report is not None:
+            if args.dtb is None:
+                raise BuildError("--report needs --dtb INPUT.dtb")
+            report_dtb(args.dtb, args.report)
+            return 0
         build(args)
+    except UsageError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
     except (BuildError, OSError, subprocess.SubprocessError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
