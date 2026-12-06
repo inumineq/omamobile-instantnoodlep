@@ -28,25 +28,30 @@ Commands empty and describe the action in `owner-action:`. [Lint grammar](../../
 | `read` | Allowlisted SSH or ADB reads. |
 | `ram-boot` | The same reads plus the bench-style fastboot slot preflight and RAM boot using an absolute image path. |
 | `owner-hands` | Required screen, button or cable action and any allowlisted reads or RAM boot. |
-| `write` | Any invocation outside those allowlists. This includes recovery commands outside the allowlist even when they do not themselves write flash. |
+| `write` | The allowlisted reads and RAM boots, plus the specific write forms below. Each write requires its own gate. |
 
 [V] The lint requires ASCII request files. In free text it reports lines
 with write-capable tools, write operation tokens or block device paths.
 A whole-line match to a normalized read-only command is exempt from this
-scan. Commands still belong in
-fences, where the lint checks whole invocations. Put each writing
+scan. Put commands in fences, where the lint checks whole invocations.
+Put each writing
 invocation in its own Commands block with expected output, a stop condition
 and rollback. Plan writing rollback commands as separately gated steps or
 recovery requests. The coordinator checks prerequisites, image paths and
 command effects before requesting permission. [Lint](../../../scripts/phone-queue-lint).
 
-[V] The coordinator obtains the owner's explicit permission for each write
-before running it. Boot B flash and the B5 GPT transaction are distinct
-gates. Between them, follow the plan to boot the candidate once and prepare
-B5 from fresh reads. Treat unsuffixed boot flashes, bulk fastboot operations
-and all-slot writes as possible boot B writes when checking for B5. Bulk
-operations and explicit writes to protected partitions are refused under
-the slot B safety model. A rollback boot B flash needs its own following B5.
+[V] The write allowlist accepts these exact forms.
+
+- `fastboot flash boot_b IMAGE`, `fastboot --slot=b flash boot IMAGE`, or
+  `fastboot --slot b flash boot IMAGE`, with an absolute image path.
+- `fastboot --set-active=b`.
+- `fastboot erase userdata`, `fastboot format userdata`, or `fastboot -w`.
+- The exact B5 GPT transaction shown in the write example.
+
+[V] The coordinator obtains the owner's explicit permission for each write.
+A boot B flash or slot B activation requires B5 as the next write, in a
+separate step. Between them, follow the plan to boot the candidate once and
+prepare B5 from fresh reads. A rollback boot B flash needs its own B5.
 [Hardware rules](../../../AGENTS.md) · [B5 learning](../../../.trail/learnings/2026-11-25-run-b5-after-every-boot-b-claude.md).
 
 ## Results

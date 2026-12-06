@@ -117,6 +117,8 @@ prose_writers=(
   'mke2fs' 'mkswap' 'e2fsck -fy' 'tune2fs' 'resize2fs' 'fdisk' 'shred' 'ddrescue'
   'cat /tmp/b > /dev/sde' 'cp /tmp/b /dev/disk/by-partlabel/boot_b' 'tee /dev/sde'
   'adb shell recovery --wipe_data' 'adb sideload' 'Read from by-partlabel/boot_b.'
+  'Then delete-logical-partition system_b.' 'Then create-logical-partition system_b 1.'
+  'Then resize-logical-partition system_b 0.'
 )
 for cmd in "${prose_writers[@]}"; do
   # Pass the fixture as data, including any shell metacharacters.
@@ -145,6 +147,13 @@ mutate_command 'fastboot getvar current-slot'
 sed 's/^class: read$/class: ram-boot/' "$request" >"$work/allowlisted"
 mv -- "$work/allowlisted" "$request"
 "$lint" "$work"
+for cmd in "adb shell 'cat /sys/power/state'" "ssh root@172.16.42.1 'uname -r'" \
+  "adb shell 'cat /proc/cmdline'" "adb shell 'test -e /sys/class/power_supply/battery/current_now'"; do
+  mutate_command "$cmd"
+  "$lint" "$work"
+  fixture=$cmd awk '{print} /^### Expect$/ {print "> [I] " ENVIRON["fixture"]}' "$original" >"$request"
+  "$lint" "$work"
+done
 sed 's/^### Expect$/### Expect\nfastboot getvar current-slot/' "$original" >"$request"
 reject 'exact normalized read outside a fence' 'expected a section' "$lint" "$work"
 sed 's/^```sh$/~~~sh/; s/^```$/~~~/' "$original" >"$request"
@@ -166,34 +175,73 @@ cp -- "$original" "$request"
 write="$work/requests/2026-12-05-dell-daily-promotion.md"
 write_original="$queue/requests/${write##*/}"
 b5_writes=(
-  'fastboot flash boot_b x' 'fastboot flash boot x' 'fastboot --slot b flash boot x'
-  'fastboot --slot=b flash boot x' 'fastboot --set-active=b' 'fastboot --set-active=_b'
-  'fb flash boot_b /x.img' 'fastboot-static flash boot_b /x.img'
-  '/usr/bin/fastboot flash boot_b /x.img' 'env MODE=test fb flash boot_b /x.img'
-  'fastboot --skip-reboot flash boot_b /x.img' 'fastboot flash boot_b -- /x.img'
-  'fastboot flash:raw boot_b /x.img' 'fb flash boot /x.img'
-  'dd if=x of=/dev/disk/by-partlabel/boot_b'
+  "fastboot flash boot_b /x.img" "fastboot --slot b flash boot /x.img"
+  "fastboot --slot=b flash boot /x.img" "fastboot --set-active=b"
 )
+replace_write() {
+  fixture=$1 awk -v with_b5="$2" '
+    !with_b5 && /^## Step b5$/ {exit}
+    /^fastboot flash/ {$0 = ENVIRON["fixture"]}
+    {print}
+  ' "$write_original" >"$write"
+}
 for cmd in "${b5_writes[@]}"; do
-  fixture=$cmd awk '/^## Step b5$/ {exit} /^fastboot flash/ {$0 = ENVIRON["fixture"]} {print}' "$write_original" >"$write"
-  reject "$cmd without B5" 'requires a following B5 step' "$lint" "$work"
-  fixture=$cmd awk '/^fastboot flash/ {$0 = ENVIRON["fixture"]} {print}' "$write_original" >"$write"
+  replace_write "$cmd" 0
+  reject "$cmd without B5" "requires a following B5 step" "$lint" "$work"
+  replace_write "$cmd" 1
   "$lint" "$work"
 done
-protected_writes=(
-  'fastboot flash super x' 'fastboot flash boot_a x' 'fastboot update x.zip' 'fastboot flashall'
-  'fastboot --slot b flashall' 'fastboot --slot all flash boot x' 'fastboot --slot a flash boot x'
-  'fastboot --slot=_a flash boot /x.img' 'fastboot --slot _a flash boot /x.img'
-  'fastboot --slot other flash boot /x.img' 'fastboot --slot=other flash boot /x.img'
-  'fastboot flash BOOT_A /x.img' 'fastboot flash Boot_a /x.img' 'fastboot flash boot_b /x.img --slot a'
-  'fastboot --set-active=_a' 'fastboot --set-active=a' 'fastboot set_active _a'
-  'fastboot --set-active=other' 'fastboot --set-active' 'fastboot --slot=ALL flash boot /x.img'
-  'fastboot erase boot_b' 'fastboot wipe-super x' 'fb erase super'
-  'fastboot delete-logical-partition system_a' 'cp x /dev/disk/by-partlabel/BOOT_A'
+for cmd in "fastboot erase userdata" "fastboot format userdata" "fastboot -w"; do
+  replace_write "$cmd" 0
+  "$lint" "$work"
+done
+unlisted_writes=(
+  "fastboot flash boot_b x" "fastboot flash boot /x.img" "fastboot flash super /x.img"
+  "fastboot flash boot_a /x.img" "fastboot flash BOOT_A /x.img" "fastboot flash Boot_a /x.img"
+  "fastboot flash:raw boot_a /x.img" "fastboot flash:raw boot_b /x.img"
+  "fastboot flash system /x.img" "fastboot flash vbmeta /x.img" "fastboot flash dtbo_b /x.img"
+  "fastboot update x.zip" "fastboot flashall" "fastboot --slot b flashall"
+  "fastboot --slot all flash boot /x.img" "fastboot --slot a flash boot /x.img"
+  "fastboot --slot=_a flash boot /x.img" "fastboot --slot _a flash boot /x.img"
+  "fastboot --slot=A flash boot /x.img" "fastboot --slot=_A flash boot /x.img"
+  "fastboot --slot=_b flash boot /x.img" "fastboot --slot=b flash boot_b /x.img"
+  "fastboot --slot other flash boot /x.img" "fastboot --slot=other flash boot /x.img"
+  "fastboot --slot=ALL flash boot /x.img" "fastboot flash boot_b /x.img --slot a"
+  "fastboot --set-active=_a" "fastboot --set-active=a" "fastboot --set-active=_b"
+  "fastboot --set-active=other" "fastboot --set-active" "fastboot set_active _a"
+  "fastboot set_active a" "fastboot set_active other" "fastboot set-active _a" "fastboot set_active b"
+  "fastboot erase boot_b" "fastboot erase system_b" "fastboot format:ext4 userdata"
+  "fastboot wipe-super x" "fb erase super"
+  "fastboot --slo=_a flash boot /x.img" "fastboot --sl=a flash boot /x.img"
+  "fastboot flash boot /x.img --slo=a" "fastboot --set=a" "fastboot --set-act=_a"
+  "fastboot --set-a=a" "fastboot -a a" "fastboot -aa"
+  "fastboot --slo=x --version" "fastboot --set=a --version" "fastboot -aa --version"
+  "fastboot -a --version" "fastboot --zzz=x --version" "fastboot -z --version"
+  "fastboot --s=x --version"
+  "fastboot delete-logical-partition system_a" "fastboot delete-logical-partition system_b"
+  "fastboot create-logical-partition system_b 1" "fastboot resize-logical-partition system_b 0"
+  "ssh root@172.16.42.1 'qbootctl -s a'"
+  "ssh root@172.16.42.1 'bootctl set-active-boot-slot 0'"
+  "ssh root@172.16.42.1 'dd of=/dev/disk/by-partlabel/boot_a'"
+  "ssh root@172.16.42.1 'dd of=/dev/disk/by-partlabel/BOOT_A'"
+  "dd of=/dev/sda seek=1" "dd of=/dev/sde" "cp x /dev/disk/by-partlabel/BOOT_A"
+  "dd if=x of=/dev/disk/by-partlabel/boot_b" "cp x /dev/disk/by-partlabel/boot_b"
+  "fb flash boot_b /x.img" "fastboot-static flash boot_b /x.img" "fb flash boot /x.img"
+  "/usr/bin/fastboot flash boot_b /x.img" "/opt/tools/fastboot-static flash boot_b /x.img"
+  "env MODE=test fb flash boot_b /x.img" "env ANDROID_SERIAL=x fastboot flash boot_b /x.img"
+  "ANDROID_SERIAL=x fastboot flash boot_b /x.img" "sudo fastboot flash boot_b /x.img"
+  "fastboot -s x flash boot_b /x.img" "fastboot --skip-reboot flash boot_b /x.img"
+  "fastboot flash boot_b -- /x.img" "fastboot flash boot_b /x.img extra"
+  "fastboot flash boot_b" "fastboot flash boot_b /tmp/../x.img" "fastboot flash boot_b /"
+  "re-flash boot_b" "reflash boot_b" "sg_format" "sg_write_same"
+  "update_engine_client --payload=" "MsmDownloadTool" "hdparm --security-erase"
+  "lpflash" "mkdosfs" "mformat" "dcfldd" "emmcdl" "scripts/instantnoodlep-flash"
 )
-for cmd in "${protected_writes[@]}"; do
-  fixture=$cmd awk '/^fastboot flash/ {$0 = ENVIRON["fixture"]} {print}' "$write_original" >"$write"
-  reject "$cmd even with B5" 'outside the slot-B safety model' "$lint" "$work"
+for cmd in "${unlisted_writes[@]}"; do
+  for with_b5 in 0 1; do
+    replace_write "$cmd" "$with_b5"
+    reject "$cmd (B5 present = $with_b5)" "outside the permitted slot-B write forms" "$lint" "$work"
+  done
 done
 {
   sed '/^## Step b5$/,$d' "$write_original"
@@ -210,7 +258,7 @@ sed "s/^## Step b5$/## Step mark/; /^ssh .*skip=/c ssh root@172.16.42.1 'uname -
   sed '/blockdev --getro/d' >"$write"
 reject 'B5 without a B5 label' 'separate b5 step' "$lint" "$work"
 sed 's|^fastboot flash .*|fastboot flash boot_b "$IMG"|' "$write_original" >"$write"
-reject 'opaque write in write request' 'one literal invocation' "$lint" "$work"
+reject 'opaque write in write request' 'outside the permitted slot-B write forms' "$lint" "$work"
 {
   cat "$write_original"
   sed -n '/^## Step /,$p' "$original" |
@@ -276,6 +324,8 @@ for ci_value in true ""; do
 done
 reject "ledger directory within a worktree" "ledger directory must be outside" \
   env -u CI PHONE_QUEUE_LEDGER_DIR="$PWD" "$lint" --check-go "$work" "$run" flash-boot-b
+reject "empty ledger directory resolves within a worktree" "ledger directory must be outside" \
+  env -u CI PHONE_QUEUE_LEDGER_DIR= "$lint" --check-go "$work" "$run" flash-boot-b
 ln -s -- "$PWD" "$work/worktree-link"
 reject "ledger directory symlink into a worktree" "ledger directory must be outside" \
   env -u CI PHONE_QUEUE_LEDGER_DIR="$work/worktree-link" "$lint" --check-go "$work" "$run" flash-boot-b
@@ -302,6 +352,7 @@ write_ledger "$now"
 sed "/^$go_field/d" "$ledger" >"$work/results/$run.md"
 reject "queue results cannot contain pending ledger data" "ledger data is forbidden in queue results" \
   check_go "$run" flash-boot-b
+reject "plain lint rejects a pending result" "ledger data is forbidden in queue results" "$lint" "$work"
 sed 's/^outcome: pending$/outcome: pass/' "$ledger" >"$work/results/$run.md"
 reject "queue results cannot contain a go" "ledger data is forbidden in queue results" \
   check_go "$run" flash-boot-b
@@ -318,6 +369,14 @@ mv -- "$work/standalone-go" "$ledger"
 check_go "$run" flash-boot-b
 TZ=America/Los_Angeles check_go "$run" flash-boot-b
 cp -- "$ledger" "$work/saved-ledger"
+printf 'outcome: pending\n' >>"$ledger"
+reject "duplicate pending outcome" "unknown or repeated result field" check_go "$run" flash-boot-b
+sed 's/^outcome: pending$/outcome:  pending/' "$work/saved-ledger" >"$ledger"
+reject "indented pending outcome" "invalid outcome or reason" check_go "$run" flash-boot-b
+sed 's/^outcome: pending$/Outcome: pending/' "$work/saved-ledger" >"$ledger"
+reject "capitalized pending outcome" "unknown or repeated result field" check_go "$run" flash-boot-b
+write_ledger "${now%Z}+00:00"
+reject "go timestamp with an offset" "expected unique writing step" check_go "$run" flash-boot-b
 sed 's/Run this step now[.]/Serial: fixture/' "$work/saved-ledger" >"$ledger"
 reject "private identifier in local ledger" "phone-queue-privacy:" check_go "$run" flash-boot-b
 sed '4p' "$work/saved-ledger" >"$ledger"
@@ -409,6 +468,7 @@ rm -- "$work/results/linked.md"
 for pattern in mac-colon mac-dash mac-bare mac-dotted mac-underscore mac-spaced \
   imei imei-spaced imei-dashed imei-dotted imei-slashed serial serial-colon plain-serial \
   bootloader-plain-serial bootloader-serial prop-serial boot-serial current-serial \
+  serial-number serial-slash serialno-space \
   adb-devices adb-long-devices fastboot-devices ssid interface-ssid connected-ssid essid bssid email; do
   case $pattern in
     mac-colon) value=$(printf '%02x:%02x:%02x:%02x:%02x:%02x' 2 0 0 0 0 1) ;;
@@ -430,6 +490,9 @@ for pattern in mac-colon mac-dash mac-bare mac-dotted mac-underscore mac-spaced 
     prop-serial) value='[ro.serialno]: [fixture]' ;;
     boot-serial) value='androidboot.serialno fixture' ;;
     current-serial) value='Current serial number fixture' ;;
+    serial-number) value='Serial number: fixture' ;;
+    serial-slash) value='S/N: fixture' ;;
+    serialno-space) value='serialno fixture' ;;
     adb-devices) value=$'fixture\tdevice' ;;
     adb-long-devices) value='fixture device product:fixture model:fixture' ;;
     fastboot-devices) value=$'fixture\tfastboot' ;;

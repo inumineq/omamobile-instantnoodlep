@@ -40,7 +40,7 @@ function report(kind) {
         end = RSTART + RLENGTH - 1
         rest = substr(rest, end + (substr(rest, end, 1) ~ /[0-9]/))
     }
-    if (line ~ /serialno[]]?[[:blank:]]*[:=]|androidboot[.]serialno|(^|[^[:alnum:]_])serial[[:blank:]]*:|current serial number[[:blank:]]+/ ||
+    if (line ~ /(^|[^[:alnum:]_])(serialno[]]?([[:blank:]]|[:=])|serial([[:blank:]]+number)?[[:blank:]]*:|s\/n[[:blank:]]*:)|androidboot[.]serialno|current serial number[[:blank:]]+/ ||
         line ~ /^[[:blank:]]*[a-z0-9_.:-]+[[:blank:]]+(device|offline|unauthorized|recovery|sideload|bootloader|fastboot)[[:blank:]]*$/ ||
         line ~ /^[[:blank:]]*[a-z0-9_.:-]+[[:blank:]]+device[[:blank:]]+(usb|product|model|device|transport_id):/)
         report("serial identifier")

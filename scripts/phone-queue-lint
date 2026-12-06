@@ -85,7 +85,7 @@ tool_names = (
 tool = re.compile(r"\b(?:" + "|".join(tool_names) + r")\b")
 write_operation = re.compile(
     r"(?<![a-z0-9_-])(?:flash|flashall|flashing|erase|format|oem|(?:--)?set[-_]active|"
-    r"snapshot[-_]update|update|(?:--)?wipe(?:[-_][a-z0-9_-]+)?|-w)(?![a-z0-9_-])"
+    r"snapshot[-_]update|update|[a-z]+-logical-partition|(?:--)?wipe(?:[-_][a-z0-9_-]+)?|-w)(?![a-z0-9_-])"
 )
 device_path = re.compile(r"/dev/|\bby-partlabel\b")
 read_only = {normalize("fastboot getvar " + name) for name in (
@@ -191,33 +191,20 @@ function current_go(timestamp,    parts, issued, now) {
            issued <= now && now - issued <= 12 * 60 * 60
 }
 
-function inspect_write(cmd,    words, count, i, word, selector, target, verb) {
-    # Inspect literal arguments independent of the executable or wrapper.
-    gsub(/\047/, " ", cmd)
-    count = split(tolower(cmd), words, " ")
-    for (i = 1; i <= count; i++) {
-        word = words[i]
-        if (word ~ /^(--slot|--set-active|set_active|set-active)(=|$)/) {
-            selector = word
-            sub(/=.*/, "", selector)
-            target = word == selector ? words[i + 1] : substr(word, length(selector) + 2)
-            sub(/^_/, "", target)
-            if (target !~ /^b$/)
-                unsafe_line = line
-            else if (selector != "--slot")
-                flash = 1
-        }
-        if (word ~ /^(update|flashall|wipe-super)$/)
-            unsafe_line = line
-        if (word ~ /^(flash|erase|format)(:[a-z0-9]+)*$/)
-            verb = word
-        if (word ~ /(^|[=\/])(super|[a-z0-9_]+_a)$/)
-            unsafe_line = line
-        if (word ~ /(^|[=\/])boot_b$/ || (word == "boot" && verb ~ /^flash(:|$)/))
-            flash = 1
-        if (word ~ /(^|[=\/])boot(_b)?$/ && verb ~ /^(erase|format)(:|$)/)
-            unsafe_line = line
-    }
+function write_operation(cmd) {
+    # Canonicalize only the two explicit slot-B aliases. The remaining
+    # grammar matches the whole invocation, including the image argument.
+    sub(/^fastboot --slot[= ]b flash boot /, "fastboot flash boot_b ", cmd)
+    if (cmd ~ /^fastboot flash boot_b (\/[A-Za-z0-9_.+-]+)+$/ &&
+        cmd !~ /\/[.][.]?(\/|$)/)
+        return "fastboot flash boot_b"
+    if (cmd == "fastboot --set-active=b")
+        return "fastboot set-active b"
+    if (cmd == "fastboot erase userdata" || cmd == "fastboot format userdata")
+        return cmd
+    if (cmd == "fastboot -w")
+        return "fastboot wipe userdata"
+    return ""
 }
 
 function b5_command(cmd,    prefix, mark, write) {
@@ -245,12 +232,12 @@ function finish_step() {
         line = embedded_write ? embedded_write : write_line
         reject("each writing command needs its own Commands block and step")
     }
-    if (opaque) {
-        line = opaque
-        reject("use one literal invocation per write gate")
-    }
     if (label ~ /^b5(-|$)/ && !b5)
         reject("B5 must contain the exact slot-B GPT transaction")
+    if (unlisted_write) {
+        line = unlisted_write
+        reject("write command is outside the permitted slot-B write forms")
+    }
     if (pending_b5 && writes && !b5)
         reject("boot_b flash requires B5 as the next write step")
     if (b5 && label !~ /^b5(-|$)/)
@@ -274,10 +261,6 @@ function finish_file() {
             reject("missing source or owner action")
         if (pending_b5)
             reject("boot_b flash requires a following B5 step")
-        if (unsafe_line) {
-            line = unsafe_line
-            reject("bulk or protected partition operation is outside the slot-B safety model")
-        }
         return
     }
     if (local_ledger) {
@@ -331,7 +314,7 @@ FNR == 1 {
     delete field
     delete go
     delete steps
-    step = source = declared = pending_b5 = owner_action = preflight = unsafe_line = 0
+    step = source = declared = pending_b5 = owner_action = preflight = 0
     if ($0 != "<!-- SPDX-License-Identifier: MIT -->")
         reject("missing SPDX header")
     next
@@ -377,10 +360,11 @@ request && fence {
         if (b5_command($0))
             b5 = 1
         else {
-            if ($0 !~ /^[A-Za-z0-9_./:+@=-]+( [A-Za-z0-9_./:+@=-]+)*$/ &&
-                $0 !~ /^ssh root@172[.]16[.]42[.]1 \047[A-Za-z0-9_./:+@=-]+( [A-Za-z0-9_./:+@=-]+)*\047$/)
-                opaque = line
-            inspect_write($0)
+            operation = write_operation($0)
+            if (!operation)
+                unlisted_write = line
+            if (operation == "fastboot flash boot_b" || operation == "fastboot set-active b")
+                flash = 1
         }
     }
     next
@@ -395,7 +379,7 @@ request && /^## Step [a-z][a-z0-9-]*$/ {
     label = $3
     if (steps[label]++)
         reject("duplicate step id")
-    section = commands = expect = stop = rollback = writes = embedded_write = b5 = flash = opaque = rank_line = write_line = 0
+    section = commands = expect = stop = rollback = writes = embedded_write = b5 = flash = unlisted_write = rank_line = write_line = 0
     computed = owner_action ? 3 : 1
     next
 }
