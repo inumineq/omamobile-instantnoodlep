@@ -43,9 +43,10 @@ command effects before requesting permission. [Lint](../../../scripts/phone-queu
 [V] The write allowlist accepts these exact forms.
 
 - `fastboot flash boot_b IMAGE`, `fastboot --slot=b flash boot IMAGE`, or
-  `fastboot --slot b flash boot IMAGE`, with an absolute image path.
+  `fastboot --slot b flash boot IMAGE`, with an absolute image path under
+  `/var/tmp/phone-queue/` and no `.` or `..` path components.
 - `fastboot --set-active=b`.
-- `fastboot erase userdata`, `fastboot format userdata`, or `fastboot -w`.
+- `fastboot erase userdata` or `fastboot format userdata`.
 - The exact B5 GPT transaction shown in the write example.
 
 [V] The coordinator obtains the owner's explicit permission for each write.
