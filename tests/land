@@ -149,18 +149,17 @@ PATH="$tmp/with-gh:$PATH" scripts/land --dry-run 3 | grep -Fq 'Title from PR met
 # A concurrent landing of PR 3 bumps the package version; the option-rejection
 # tests that follow must not move main any further.
 touch "$tmp/block"
-(
-    exec 9>&-
-    land 3 > "$tmp/first" 2>&1
-) &
+land 3 > "$tmp/first" 2>&1 &
 first_pid=$!
 for (( attempt = 0; attempt < 250; attempt++ )); do
+    [[ -e $tmp/checking ]] && break
     kill -0 "$first_pid" 2>/dev/null || break
     sleep 0.02
 done
+[[ -e $tmp/checking ]] || { cat "$tmp/first" >&2; fail 'first landing never entered check-all'; }
+refuses 'another landing is running in this repository' 1
+rm "$tmp/block"
 wait "$first_pid" || { cat "$tmp/first" >&2; fail 'first landing failed'; }
-start=$(git rev-parse HEAD)
-[[ $(<"$package/version") == "0.0.11" ]] || fail 'concurrent landing did not bump the version'
 
 check_result() {
     local pr=$1 version=$2
@@ -179,6 +178,8 @@ check_result() {
     fi
 }
 
+check_result 3 0.0.11
+
 for order in '3 1 2' '1 2 3' '1 3 2' '2 1 3' '2 3 1' '3 2 1'; do
     patch=10
     if [[ $order != '3 1 2' ]]; then git reset --hard -q "$base"; fi
@@ -196,8 +197,10 @@ refuses 'already landed' 2
 # Defect A: a title beginning with '#' must survive Git's comment stripping.
 start=$(git rev-parse HEAD)
 git config commit.cleanup strip
+before=$(<"$package/version")
 scripts/land --title '#42 follow-up' 8 > "$tmp/land8" 2>&1 || fail "landing PR 8 failed"
 subj=$(git log -1 --format=%s)
-[[ $subj == "#42 follow-up (#8) (device 0.0.10)" ]] || fail "subject not preserved: $subj"
+expected="#42 follow-up (#8) (device $(printf '%s' "$before" | awk -F. '{print $1"."$2"."$3+1}'))"
+[[ $subj == "$expected" ]] || fail "subject not preserved: $subj"
 [[ $(git rev-parse HEAD) != "$start" ]] || fail "main did not advance"
 printf 'ok - all six landing orders, PR titles, stale heads, missing flock, trusted check-all and original refusals\n'
