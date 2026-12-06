@@ -54,12 +54,18 @@ docs/research/abl-kernel-size.md (Q/ BootLinux.c) and
 device/instantnoodlep/BRINGUP-M1-PLAN.md 5.2. The arm64 ImageSize ceiling is
 computed per ramdisk size from the formula in device/instantnoodlep/
 KERNEL-SIZE.md; its reserved-region end is [I], back-solved from the observed
-boot boundary and not measured on the phone.
+boot boundary and not measured on the phone. Because the ceiling is an
+inference that sits exactly on the image_size that boots today, exceeding it
+is only a warning by default: the warning goes to stderr and the result is
+recorded in the manifest as image_size_ceiling.exceeded. The new
+--enforce-size-ceiling flag turns the warning into a refusal.
 
 --remove-node PATH deletes a node and its subnodes before the probe edits;
 the change is recorded in the manifest. --report IMAGE prints the DTB
 differences between --dtb and the DTB packed in IMAGE (a boot image or a flat
 DTB) and writes nothing.
+--enforce-size-ceiling turns the arm64 image_size ceiling warning into a hard
+refusal; it is new, and the ceiling it enforces is [I] (see above).
 For OUT.img, the other outputs are OUT.probe.dtb, OUT.initramfs.cpio.gz,
 OUT.manifest.json and OUT.SHA256SUMS. The manifest records the packer hash,
 every build flag, input hashes, the header read-back, every DTB change, the
@@ -157,6 +163,10 @@ SYMBOLS = "/__symbols__"
 
 class BuildError(Exception):
     """An input or constructed artifact failed a required gate."""
+
+
+class UsageError(BuildError):
+    """The command line itself is wrong (exit code 2, as argparse uses)."""
 
 
 def run(args, *, cwd=None, data=None):
@@ -958,11 +968,18 @@ def image_size_ceiling(ramdisk_size):
             - DTB_LOAD_GAP - KERNEL_LOAD_ADDR)
 
 
-def check_arm64_image_ceiling(image_size, ramdisk_size):
+def check_arm64_image_ceiling(image_size, ramdisk_size, enforce=False):
+    """Return the ABL ceiling for image_size, refusing only when enforce.
+
+    The ceiling is [I] (back-solved, not measured), and the image_size that
+    boots today sits exactly on it, so exceeding it is a warning by default;
+    the caller records the result in the manifest. --enforce-size-ceiling
+    makes this a hard refusal.
+    """
     if image_size <= 0:
         raise BuildError("arm64 image_size must be positive")
     limit = image_size_ceiling(ramdisk_size)
-    if image_size > limit:
+    if image_size > limit and enforce:
         raise BuildError(
             f"arm64 image_size {image_size} (0x{image_size:x}) exceeds the "
             f"{limit} (0x{limit:x}) ABL ceiling for a {ramdisk_size}-byte "
@@ -971,7 +988,7 @@ def check_arm64_image_ceiling(image_size, ramdisk_size):
 
 
 def check_image_sizes(kernel_size, ramdisk_size, dtb_size, kernel_image=None,
-                      kernel_header_size=None):
+                      kernel_header_size=None, enforce_size_ceiling=False):
     if kernel_size <= 0 or ramdisk_size <= 0 or dtb_size <= 0:
         raise BuildError("kernel, initramfs and DTB must all be non-empty")
     if kernel_image is None:
@@ -982,7 +999,8 @@ def check_image_sizes(kernel_size, ramdisk_size, dtb_size, kernel_image=None,
             "(2 MiB + one page) below the ramdisk for it "
             "(Q/BootLinux.c:207-209,400-405)")
     if kernel_header_size is not None:
-        check_arm64_image_ceiling(kernel_header_size, ramdisk_size)
+        check_arm64_image_ceiling(kernel_header_size, ramdisk_size,
+                                  enforce=enforce_size_ceiling)
     used = kernel_image + padded(ramdisk_size + PAGE) + DTB_LOAD_GAP
     if used > KERNEL_REGION:
         raise BuildError(
@@ -1122,7 +1140,7 @@ def build(args):
     )
     missing = [name for name, value in required if value is None]
     if missing:
-        raise BuildError("missing required argument(s): " + ", ".join(missing))
+        raise UsageError("missing required argument(s): " + ", ".join(missing))
     if args.boot not in (1, 2):
         raise BuildError("--boot must be 1 (UFS disabled) or 2 (UFS enabled)")
     if args.root not in ("none", "userdata"):
@@ -1207,7 +1225,20 @@ def build(args):
         expected_size = check_image_sizes(
             args.kernel.stat().st_size, staged["ramdisk"].stat().st_size,
             staged["dtb"].stat().st_size, kernel_image_size(args.kernel),
-            header_image_size)
+            header_image_size, args.enforce_size_ceiling)
+        ramdisk_bytes = staged["ramdisk"].stat().st_size
+        ceiling = (None if header_image_size is None
+                   else image_size_ceiling(ramdisk_bytes))
+        ceiling_exceeded = (None if header_image_size is None
+                            else header_image_size > ceiling)
+        if ceiling_exceeded:
+            print(
+                f"warning: arm64 image_size {header_image_size} "
+                f"(0x{header_image_size:x}) exceeds the {ceiling} "
+                f"(0x{ceiling:x}) ABL ceiling for a {ramdisk_bytes}-byte "
+                f"ramdisk; {IMAGE_CEILING_EVIDENCE}. The build continues; "
+                "pass --enforce-size-ceiling to refuse it",
+                file=sys.stderr)
         pack_boot(args.mkbootimg, args.kernel, staged["ramdisk"],
                   staged["dtb"], staged["boot"], cmdline)
         if staged["boot"].stat().st_size != expected_size:
@@ -1232,8 +1263,6 @@ def build(args):
                 "bytes": staged[name].stat().st_size,
                 "sha256": sha256(staged[name]),
             }
-        ceiling = None if header_image_size is None else image_size_ceiling(
-            staged["ramdisk"].stat().st_size)
         manifest = {
             "schema": "omamobile-instantnoodlep-boot-manifest/v1",
             "device": "instantnoodlep",
@@ -1248,6 +1277,7 @@ def build(args):
                 "keep_remoteproc": sorted(args.keep_remoteproc),
                 "remove_node": list(args.remove_node),
                 "ufdt_apply": args.ufdt_apply is not None,
+                "enforce_size_ceiling": args.enforce_size_ceiling,
                 "cmdline": cmdline,
             },
             "inputs": {
@@ -1281,7 +1311,9 @@ def build(args):
                 "checked": header_image_size is not None,
                 "arm64_image_size": header_image_size,
                 "bytes": ceiling,
-                "ramdisk_bytes": staged["ramdisk"].stat().st_size,
+                "exceeded": ceiling_exceeded,
+                "enforced": args.enforce_size_ceiling,
+                "ramdisk_bytes": ramdisk_bytes,
                 "kernel_end_addr": KERNEL_END_ADDR,
                 "kernel_load_addr": KERNEL_LOAD_ADDR,
                 "dtb_load_gap": DTB_LOAD_GAP,
@@ -1359,6 +1391,11 @@ def main(argv=None):
                         metavar="PATH",
                         help="remove PATH and its subnodes from the probe DTB; "
                              "repeatable")
+    parser.add_argument("--enforce-size-ceiling", action="store_true",
+                        help="refuse instead of warn when the arm64 "
+                             "image_size exceeds the [I] ABL ceiling "
+                             "(new flag; the default is a warning and a "
+                             "manifest record)")
     parser.add_argument("--report", type=Path, metavar="IMAGE",
                         help="print the DTB differences between --dtb and the "
                              "DTB in IMAGE (a boot image or a flat DTB); no "
@@ -1373,6 +1410,9 @@ def main(argv=None):
             report_dtb(args.dtb, args.report)
             return 0
         build(args)
+    except UsageError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
     except (BuildError, OSError, subprocess.SubprocessError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

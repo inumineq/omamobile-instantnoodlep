@@ -218,6 +218,11 @@ def call_builder(*args, cwd=None):
 
 
 def test_cli(work):
+    result = call_builder(BUILDER, cwd=work)
+    require(result.returncode == 2 and "missing required argument(s)" in
+            result.stderr and "--kernel" in result.stderr,
+            f"missing arguments must exit 2 like argparse: {result.returncode} "
+            f"{result.stderr}")
     args = [
         BUILDER,
         "--kernel", work / "missing.kernel",
@@ -273,10 +278,16 @@ def test_pure(work):
     require(probe.image_size_ceiling(probe.PROBE_RAMDISK_BYTES - probe.PAGE) >
             probe.image_size_ceiling(probe.PROBE_RAMDISK_BYTES),
             "the ARM64 ceiling does not grow when the ramdisk shrinks")
-    probe.check_arm64_image_ceiling(0x2b60000, probe.PROBE_RAMDISK_BYTES)
+    require(probe.check_arm64_image_ceiling(0x2b60000, probe.PROBE_RAMDISK_BYTES)
+            == 0x2b60000,
+            "the ceiling check does not return the per-ramdisk limit")
+    require(probe.check_arm64_image_ceiling(
+                0x2b70000, probe.PROBE_RAMDISK_BYTES) == 0x2b60000,
+            "the ABL ceiling refuses by default instead of warning")
     raises(probe.BuildError,
            lambda: probe.check_arm64_image_ceiling(
-               0x2b70000, probe.PROBE_RAMDISK_BYTES), "ABL ceiling")
+               0x2b70000, probe.PROBE_RAMDISK_BYTES, enforce=True),
+           "ABL ceiling")
     raises(probe.BuildError, lambda: probe.image_size_ceiling(0), "positive")
     arm_header = bytearray(0x100)
     struct.pack_into("<Q", arm_header, 0x10, 0x2b60000)
@@ -686,7 +697,8 @@ def test_manifest_and_report(work, private, public):
 
     require(set(manifest["flags"]) == {
         "boot", "root", "luks2", "touch_unlock", "debug_shell", "typec",
-        "keep_remoteproc", "remove_node", "ufdt_apply", "cmdline"},
+        "keep_remoteproc", "remove_node", "ufdt_apply", "enforce_size_ceiling",
+        "cmdline"},
         "manifest does not record every flag")
     require(manifest["flags"]["boot"] == 2 and
             manifest["flags"]["root"] == "none" and
@@ -696,7 +708,8 @@ def test_manifest_and_report(work, private, public):
             manifest["flags"]["typec"] is False and
             manifest["flags"]["keep_remoteproc"] == [] and
             manifest["flags"]["remove_node"] == ["/soc@0/nested"] and
-            manifest["flags"]["ufdt_apply"] is False,
+            manifest["flags"]["ufdt_apply"] is False and
+            manifest["flags"]["enforce_size_ceiling"] is False,
             f"manifest flags are wrong: {manifest['flags']}")
 
     summary = manifest["dtb_change_summary"]
@@ -736,6 +749,8 @@ def test_manifest_and_report(work, private, public):
             "manifest arm64 image_size is wrong")
     require(ceiling["bytes"] == probe.image_size_ceiling(ramdisk_bytes),
             "manifest image ceiling does not follow the ramdisk size")
+    require(ceiling["exceeded"] is False and ceiling["enforced"] is False,
+            f"manifest must record a passing ceiling: {ceiling}")
     require(ceiling["evidence"].startswith("[I]"),
             "manifest image ceiling lacks [I] evidence")
 
@@ -778,6 +793,41 @@ def test_manifest_and_report(work, private, public):
         "--remove-node", "/__ovl_sink__", cwd=work)
     require(result.returncode != 0 and "overlay sink" in result.stderr,
             f"--remove-node on the sink was not refused: {result.stderr}")
+
+    # The boot-today case: the daily kernel's image_size 0x2b60000 with a
+    # ramdisk past the probe size sits over the [I] ceiling. It must warn
+    # and pack; only --enforce-size-ceiling refuses it.
+    daily = make_arm64_kernel(work / "Image.daily", image_size=0x2b60000)
+    big = make_rootfs(work / "big-input")
+    (big / "var").mkdir()
+    (big / "var" / "pad.bin").write_bytes(os.urandom(8 * 1024 * 1024))
+    out = Path("output/ceiling-warn.img")
+    result = call_builder(*builder_args(daily, dtb, public, big, 2, out),
+                          cwd=work)
+    require(result.returncode == 0,
+            f"the boot-today kernel over the ceiling must pack: "
+            f"{result.returncode} {result.stderr}")
+    require("warning: arm64 image_size" in result.stderr and
+            "exceeds the" in result.stderr and
+            "--enforce-size-ceiling" in result.stderr,
+            f"the packed build raised no ceiling warning: {result.stderr}")
+    warn = json.loads(probe.artifact_paths(work / out)["manifest"].read_text())
+    require(warn["image_size_ceiling"]["exceeded"] is True and
+            warn["image_size_ceiling"]["enforced"] is False and
+            warn["flags"]["enforce_size_ceiling"] is False,
+            f"the manifest must record the exceeded ceiling: "
+            f"{warn['image_size_ceiling']}")
+    require((work / out).is_file(), "the warned build wrote no image")
+    refused = Path("output/ceiling-refused.img")
+    result = call_builder(*builder_args(daily, dtb, public, big, 2, refused),
+                          "--enforce-size-ceiling", cwd=work)
+    require(result.returncode == 1 and "exceeds the" in result.stderr and
+            "ABL ceiling" in result.stderr,
+            f"--enforce-size-ceiling did not refuse: {result.returncode} "
+            f"{result.stderr}")
+    require(all(not (work / path).exists()
+                for path in probe.artifact_paths(refused).values()),
+            "the refused build left outputs behind")
     print("ok - manifest hashes, flags, DTB changes, size ceiling and --report")
 
 
