@@ -234,8 +234,9 @@ ModemManager has **no MMS interface**; MMS rides on SMS + a data bearer
    MMS bearer**: its `MMS_APN` must match the connected bearer's APN [V: §1.7
    "An APN that carries MMS"].
 3. **MMSC lookup**: `CarrierMMSC`, `CarrierMMSProxy` (or `http://mms.invalid`)
-   from `mobile-broadband-provider-info`, which our device package keeps
-   available [V: §1.7; MODEM-M5-DELTA.md package row]. mmsd-tng binds its HTTP
+   from `mobile-broadband-provider-info` [V: §1.7]. Whether our device
+   package keeps it available is not established: no package depends on it
+   and the MODEM-M5-DELTA.md package row is itself [I] [I]. mmsd-tng binds its HTTP
    socket to the bearer's interface (`SO_BINDTODEVICE`) and resolves DNS
    through it [V: mmsd-tng `3411171` src/service.c:3720-3732, pinned at
    U@c6d2172 docs/TELEPHONY-APPS-PLAN.md:42; §1.7 makes a suitable connected
