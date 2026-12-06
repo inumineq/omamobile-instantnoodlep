@@ -175,8 +175,10 @@ cp -- "$original" "$request"
 write="$work/requests/2026-12-05-dell-daily-promotion.md"
 write_original="$queue/requests/${write##*/}"
 b5_writes=(
-  "fastboot flash boot_b /x.img" "fastboot --slot b flash boot /x.img"
-  "fastboot --slot=b flash boot /x.img" "fastboot --set-active=b"
+  "fastboot flash boot_b /var/tmp/phone-queue/x.img"
+  "fastboot --slot b flash boot /var/tmp/phone-queue/x.img"
+  "fastboot --slot=b flash boot /var/tmp/phone-queue/staged/x.img"
+  "fastboot --set-active=b"
 )
 replace_write() {
   fixture=$1 awk -v with_b5="$2" '
@@ -191,11 +193,18 @@ for cmd in "${b5_writes[@]}"; do
   replace_write "$cmd" 1
   "$lint" "$work"
 done
-for cmd in "fastboot erase userdata" "fastboot format userdata" "fastboot -w"; do
+for cmd in "fastboot erase userdata" "fastboot format userdata"; do
   replace_write "$cmd" 0
   "$lint" "$work"
 done
 unlisted_writes=(
+  "fastboot -w" "fastboot -wa" "fastboot -w --slot=a"
+  "fastboot flash boot_b /x.img" "fastboot flash boot_b /dev/sda"
+  "fastboot --slot b flash boot /dev/disk/by-partlabel/boot_a"
+  "fastboot --slot=b flash boot /var/tmp/phone-queue-other/x.img"
+  "fastboot flash boot_b /var/tmp/phone-queue/"
+  "fastboot flash boot_b /var/tmp/phone-queue/./x.img"
+  "fastboot flash boot_b /var/tmp/phone-queue/../x.img"
   "fastboot flash boot_b x" "fastboot flash boot /x.img" "fastboot flash super /x.img"
   "fastboot flash boot_a /x.img" "fastboot flash BOOT_A /x.img" "fastboot flash Boot_a /x.img"
   "fastboot flash:raw boot_a /x.img" "fastboot flash:raw boot_b /x.img"
@@ -243,6 +252,12 @@ for cmd in "${unlisted_writes[@]}"; do
     reject "$cmd (B5 present = $with_b5)" "outside the permitted slot-B write forms" "$lint" "$work"
   done
 done
+{
+  sed '/^## Step b5$/,$d' "$write_original"
+  sed -n '/^## Step /,$p' "$original"
+} >"$write"
+reject 'read-only step does not clear pending B5 at end of request' \
+  'requires a following B5 step' "$lint" "$work"
 {
   sed '/^## Step b5$/,$d' "$write_original"
   sed -n '/^## Step /,$p' "$original" |

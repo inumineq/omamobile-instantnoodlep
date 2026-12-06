@@ -195,15 +195,13 @@ function write_operation(cmd) {
     # Canonicalize only the two explicit slot-B aliases. The remaining
     # grammar matches the whole invocation, including the image argument.
     sub(/^fastboot --slot[= ]b flash boot /, "fastboot flash boot_b ", cmd)
-    if (cmd ~ /^fastboot flash boot_b (\/[A-Za-z0-9_.+-]+)+$/ &&
+    if (cmd ~ /^fastboot flash boot_b \/var\/tmp\/phone-queue(\/[A-Za-z0-9_.+-]+)+$/ &&
         cmd !~ /\/[.][.]?(\/|$)/)
         return "fastboot flash boot_b"
     if (cmd == "fastboot --set-active=b")
         return "fastboot set-active b"
     if (cmd == "fastboot erase userdata" || cmd == "fastboot format userdata")
         return cmd
-    if (cmd == "fastboot -w")
-        return "fastboot wipe userdata"
     return ""
 }
 
