@@ -71,46 +71,44 @@ done
 python3 -c '
 import re
 import sys
-import unicodedata
 from pathlib import Path
 
 def normalize(line):
-    line = unicodedata.normalize("NFKC", line)
-    return "".join(
-        char.lower() if char.isalnum() else "\0" if unicodedata.category(char) == "Cf" else " "
-        for char in line
-    )
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", line.lower()).split())
 
 tool_names = (
     "fastboot", "dd", "sgdisk", "sfdisk", "parted", "gdisk", "mkfs", "blkdiscard",
     "blockdev", "wipefs", "flash erase", "slot b mark", "edl", "qdl",
+    "bootctl", "qbootctl", "cryptsetup", "mke2fs", "mkswap", "e2fsck", "tune2fs",
+    "resize2fs", "fdisk", "shred", "ddrescue", "adb sideload",
 )
-# A format character can hide inside a tool name or mark its boundary.
-tool = re.compile(
-    r"(?<![^ \x00])(?:" + "|".join(
-        r"[ \x00]+".join(r"\x00*".join(word) for word in name.split())
-        for name in tool_names
-    ) + r")(?![^ \x00])"
+tool = re.compile(r"\b(?:" + "|".join(tool_names) + r")\b")
+write_operation = re.compile(
+    r"(?<![a-z0-9_-])(?:flash|flashall|flashing|erase|format|oem|(?:--)?set[-_]active|"
+    r"snapshot[-_]update|update|(?:--)?wipe(?:[-_][a-z0-9_-]+)?|-w)(?![a-z0-9_-])"
 )
+device_path = re.compile(r"/dev/|\bby-partlabel\b")
 read_only = {normalize("fastboot getvar " + name) for name in (
     "all", "current-slot", "slot-successful:b", "slot-unbootable:b",
 )}
 for filename in sys.argv[1:]:
     fence = False
-    try:
-        with Path(filename).open(encoding="utf-8", newline="") as request:
-            for number, line in enumerate(request, 1):
-                line = line.removesuffix("\n")
-                if fence:
-                    fence = line != "```"
-                    continue
-                fence = line == "```sh"
-                marked = normalize(line)
-                normalized = " ".join(marked.replace("\0", "").split())
-                if normalized not in read_only and (tool.search(normalized) or tool.search(marked)):
-                    sys.exit(f"phone-queue-lint: {filename}:{number}: write token requires its own gated Commands block")
-    except UnicodeError:
-        sys.exit(f"phone-queue-lint: {filename}: expected UTF-8")
+    with Path(filename).open("rb") as request:
+        for number, raw in enumerate(request, 1):
+            if not raw.isascii():
+                sys.exit(f"phone-queue-lint: {filename}:{number}: request must contain only ASCII")
+            line = raw.decode("ascii").removesuffix("\n")
+            if fence:
+                fence = line != "```"
+                continue
+            fence = line == "```sh"
+            if re.fullmatch(r"## Step [a-z][a-z0-9-]*", line):
+                continue
+            normalized = normalize(line)
+            if (normalized not in read_only and
+                    (tool.search(normalized) or write_operation.search(line.lower()) or
+                     device_path.search(line.lower()))):
+                sys.exit(f"phone-queue-lint: {filename}:{number}: write token requires its own gated Commands block")
 ' "${requests[@]}"
 
 gate_hash=''
@@ -193,11 +191,33 @@ function current_go(timestamp,    parts, issued, now) {
            issued <= now && now - issued <= 12 * 60 * 60
 }
 
-function needs_b5(text) {
-    if (text !~ /(^|[^a-z0-9_-])fastboot([^a-z0-9_-]|$)/)
-        return 0
-    return text ~ /(^| )(--slot[= ]all|update|flashall|--set-active[= ]b|set_active b)( |\047|$)/ ||
-           (text ~ /(^| )flash(:raw)?( |\047|$)/ && text ~ /(^| )boot(_b)?( |\047|$)/)
+function inspect_write(cmd,    words, count, i, word, selector, target, verb) {
+    # Inspect literal arguments independent of the executable or wrapper.
+    gsub(/\047/, " ", cmd)
+    count = split(tolower(cmd), words, " ")
+    for (i = 1; i <= count; i++) {
+        word = words[i]
+        if (word ~ /^(--slot|--set-active|set_active|set-active)(=|$)/) {
+            selector = word
+            sub(/=.*/, "", selector)
+            target = word == selector ? words[i + 1] : substr(word, length(selector) + 2)
+            sub(/^_/, "", target)
+            if (target !~ /^b$/)
+                unsafe_line = line
+            else if (selector != "--slot")
+                flash = 1
+        }
+        if (word ~ /^(update|flashall|wipe-super)$/)
+            unsafe_line = line
+        if (word ~ /^(flash|erase|format)(:[a-z0-9]+)*$/)
+            verb = word
+        if (word ~ /(^|[=\/])(super|[a-z0-9_]+_a)$/)
+            unsafe_line = line
+        if (word ~ /(^|[=\/])boot_b$/ || (word == "boot" && verb ~ /^flash(:|$)/))
+            flash = 1
+        if (word ~ /(^|[=\/])boot(_b)?$/ && verb ~ /^(erase|format)(:|$)/)
+            unsafe_line = line
+    }
 }
 
 function b5_command(cmd,    prefix, mark, write) {
@@ -356,18 +376,13 @@ request && fence {
             embedded_write = line
         if (b5_command($0))
             b5 = 1
-        else if ($0 !~ /^[A-Za-z0-9_./:+@=-]+( [A-Za-z0-9_./:+@=-]+)*$/ &&
-                 $0 !~ /^ssh root@172[.]16[.]42[.]1 \047[A-Za-z0-9_./:+@=-]+( [A-Za-z0-9_./:+@=-]+)*\047$/)
-            opaque = line
+        else {
+            if ($0 !~ /^[A-Za-z0-9_./:+@=-]+( [A-Za-z0-9_./:+@=-]+)*$/ &&
+                $0 !~ /^ssh root@172[.]16[.]42[.]1 \047[A-Za-z0-9_./:+@=-]+( [A-Za-z0-9_./:+@=-]+)*\047$/)
+                opaque = line
+            inspect_write($0)
+        }
     }
-    if (needs_b5(tolower($0)))
-        flash = 1
-    if ($0 ~ /(^|[^a-z0-9_-])fastboot([^a-z0-9_-]|$)/ &&
-        ($0 ~ /(^| )(update|flashall|wipe-super|--slot[= ](a|all)|--set-active[= ]a|set_active a)( |\047|$)/ ||
-         ($0 ~ /(^| )(flash(:raw)?|erase|format)(:[a-z0-9]+)*( |\047|$)/ &&
-          $0 ~ /(^| )(super|[a-z0-9_]+_a)( |\047|$)/) ||
-         ($0 ~ /(^| )(erase|format)(:[a-z0-9]+)*( |\047|$)/ && $0 ~ /(^| )boot(_b)?( |\047|$)/)))
-        unsafe_line = line
     next
 }
 

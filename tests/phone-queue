@@ -56,11 +56,26 @@ writers=(
   "adb shell 'test -r /sys/../dev/block'"
   "adb shell 'uname -r' > /tmp/out"
   'ssh -oProxyCommand=write root@172.16.42.1 uname -r'
+  'fastboot getvar all # trailing comment'
+  'fastboot getvar all && fastboot -w'
+  'fastboot getvar all | cat'
+  'fastboot getvar `printf all`'
+  'fastboot getvar cur"rent-slot"'
+  'alias probe=fastboot'
+  'eval fastboot getvar all'
+  'sh -c "fastboot getvar all"'
+  'fastboot -s X getvar all'
+  'fastboot boot /tmp/image.img'
+  'fast boot'
+  'd d'
+  '$F$G'
 )
 for cmd in "${writers[@]}"; do
   mutate_command "$cmd"
   reject "$cmd" 'below computed command class' "$lint" "$work"
 done
+mutate_command 'fastboot getvar all '
+reject 'trailing whitespace on a command' 'one complete, unindented command' "$lint" "$work"
 
 for section in Expect Stop Rollback; do
   awk -v section="### $section" '
@@ -90,14 +105,18 @@ done
 prose_writers=(
   'fastboot (flash boot_b)' 'fastboot,flash boot_b' 'fastboot/flash boot_b'
   'fastboot-flash boot_b' 'fastboot.flash'
-  $'fast\302\255boot flash boot_b' $'d\302\255d if=/a of=/dev/sde'
-  $'fastboot\342\200\213flash boot_b' $'fastboot\302\240flash boot_b'
-  $'fast\302\255boot\342\200\213flash boot_b'
-  $'fas\342\200\215tboot' $'fast\342\201\240boot' $'f\357\273\277astboot' 'ＦＡＳＴＢＯＯＴ'
   'fastboot wipe-super x' 'fastboot delete-logical-partition system_b'
   'blockdev --setrw /dev/sde' 'mkfs' 'mkfs.ext4 /dev/sda17' 'blkdiscard /dev/sda17'
   'sgdisk' 'sfdisk' 'parted' 'gdisk' 'wipefs' 'flash_erase' 'slot-b-mark' 'edl' 'qdl'
   'fastboot getvar current-slot; reboot'
+  'Run fastboot getvar all; fastboot -w' 'Run fastboot getvar all # then fastboot -w'
+  'Then run flash boot_b /var/tmp/x.img.' 'Then run flashing unlock.' 'Then run oem unlock.'
+  'Then snapshot-update cancel.' 'Then set_active b.' 'Then run --set-active=a.'
+  'erase userdata' 'format userdata' 'update x.zip' 'wipe' '-w' 'flashall'
+  'bootctl set-active-boot-slot 0' 'qbootctl -s a' 'cryptsetup luksFormat /dev/sda17'
+  'mke2fs' 'mkswap' 'e2fsck -fy' 'tune2fs' 'resize2fs' 'fdisk' 'shred' 'ddrescue'
+  'cat /tmp/b > /dev/sde' 'cp /tmp/b /dev/disk/by-partlabel/boot_b' 'tee /dev/sde'
+  'adb shell recovery --wipe_data' 'adb sideload' 'Read from by-partlabel/boot_b.'
 )
 for cmd in "${prose_writers[@]}"; do
   # Pass the fixture as data, including any shell metacharacters.
@@ -105,6 +124,23 @@ for cmd in "${prose_writers[@]}"; do
   hit=$(sed -n '/^### Expect$/=' "$request")
   reject "$cmd in prose" "$request:$((hit + 1)): write token requires" "$lint" "$work"
 done
+unicode_writers=(
+  $'fast\302\255boot flash boot_b' $'d\302\255d if=/a of=/dev/sde'
+  $'fastboot\342\200\213flash boot_b' $'fastboot\302\240flash boot_b'
+  $'fast\302\255boot\342\200\213flash boot_b'
+  $'fas\342\200\215tboot' $'fast\342\201\240boot' $'f\357\273\277astboot'
+  'fаstboot' 'fastbооt' 'ꜰastboot' 'fast̲boot' 'ḟastboot' 'ＦＡＳＴＢＯＯＴ'
+  '𝐟𝐚𝐬𝐭𝐛𝐨𝐨𝐭' 'fast͏boot' 'fastboot‐flash' 'ⅾd' $'invalid byte \377'
+)
+for cmd in "${unicode_writers[@]}"; do
+  fixture=$cmd awk '{ print } /^### Expect$/ { print "> [I] " ENVIRON["fixture"] }' "$original" >"$request"
+  hit=$(sed -n '/^### Expect$/=' "$request")
+  reject 'non-ASCII in prose' "$request:$((hit + 1)): request must contain only ASCII" "$lint" "$work"
+done
+mutate_command 'fаstboot getvar current-slot'
+reject 'non-ASCII in a command fence' 'request must contain only ASCII' "$lint" "$work"
+sed 's/^> \[I\] The installed/> [I] The\tinstalled/' "$original" >"$request"
+reject 'ASCII control character in request' 'control character' "$lint" "$work"
 mutate_command 'fastboot getvar current-slot'
 sed 's/^class: read$/class: ram-boot/' "$request" >"$work/allowlisted"
 mv -- "$work/allowlisted" "$request"
@@ -118,7 +154,7 @@ reject 'unfenced indented command' 'expected a section' "$lint" "$work"
 sed 's/^```sh$/    ```sh/' "$original" >"$request"
 reject 'indented fence' 'expected a section' "$lint" "$work"
 
-for words in 'GO GIVEN' 'owner approved' "owner's go" $'owner\342\200\231s go' 'go givet' 'godkendt' 'ejerens go'; do
+for words in 'GO GIVEN' 'owner approved' "owner's go" 'go givet' 'godkendt' 'ejerens go'; do
   sed "s/^# .*/# $words/" "$original" >"$request"
   output=$("$lint" "$work" 2>&1)
   [[ $output == *'warning: approval wording belongs in the local ledger'* ]]
@@ -129,16 +165,43 @@ cp -- "$original" "$request"
 
 write="$work/requests/2026-12-05-dell-daily-promotion.md"
 write_original="$queue/requests/${write##*/}"
-for cmd in 'fastboot flash boot_b x' 'fastboot flash boot x' 'fastboot --slot b flash boot x' \
-  'fastboot --slot=b flash boot x' 'fastboot update x.zip' 'fastboot flashall' \
-  'fastboot --slot b flashall' 'fastboot --slot all flash boot x' 'fastboot --set-active=b'; do
-  sed "/^## Step b5/,"'$d'"; /^fastboot flash/c $cmd" "$write_original" >"$write"
+b5_writes=(
+  'fastboot flash boot_b x' 'fastboot flash boot x' 'fastboot --slot b flash boot x'
+  'fastboot --slot=b flash boot x' 'fastboot --set-active=b' 'fastboot --set-active=_b'
+  'fb flash boot_b /x.img' 'fastboot-static flash boot_b /x.img'
+  '/usr/bin/fastboot flash boot_b /x.img' 'env MODE=test fb flash boot_b /x.img'
+  'fastboot --skip-reboot flash boot_b /x.img' 'fastboot flash boot_b -- /x.img'
+  'fastboot flash:raw boot_b /x.img' 'fb flash boot /x.img'
+  'dd if=x of=/dev/disk/by-partlabel/boot_b'
+)
+for cmd in "${b5_writes[@]}"; do
+  fixture=$cmd awk '/^## Step b5$/ {exit} /^fastboot flash/ {$0 = ENVIRON["fixture"]} {print}' "$write_original" >"$write"
   reject "$cmd without B5" 'requires a following B5 step' "$lint" "$work"
+  fixture=$cmd awk '/^fastboot flash/ {$0 = ENVIRON["fixture"]} {print}' "$write_original" >"$write"
+  "$lint" "$work"
 done
-for cmd in 'fastboot flash super x' 'fastboot flash boot_a x' 'fastboot update x.zip' 'fastboot --slot all flash boot x'; do
-  sed "/^fastboot flash/c $cmd" "$write_original" >"$write"
+protected_writes=(
+  'fastboot flash super x' 'fastboot flash boot_a x' 'fastboot update x.zip' 'fastboot flashall'
+  'fastboot --slot b flashall' 'fastboot --slot all flash boot x' 'fastboot --slot a flash boot x'
+  'fastboot --slot=_a flash boot /x.img' 'fastboot --slot _a flash boot /x.img'
+  'fastboot --slot other flash boot /x.img' 'fastboot --slot=other flash boot /x.img'
+  'fastboot flash BOOT_A /x.img' 'fastboot flash Boot_a /x.img' 'fastboot flash boot_b /x.img --slot a'
+  'fastboot --set-active=_a' 'fastboot --set-active=a' 'fastboot set_active _a'
+  'fastboot --set-active=other' 'fastboot --set-active' 'fastboot --slot=ALL flash boot /x.img'
+  'fastboot erase boot_b' 'fastboot wipe-super x' 'fb erase super'
+  'fastboot delete-logical-partition system_a' 'cp x /dev/disk/by-partlabel/BOOT_A'
+)
+for cmd in "${protected_writes[@]}"; do
+  fixture=$cmd awk '/^fastboot flash/ {$0 = ENVIRON["fixture"]} {print}' "$write_original" >"$write"
   reject "$cmd even with B5" 'outside the slot-B safety model' "$lint" "$work"
 done
+{
+  sed '/^## Step b5$/,$d' "$write_original"
+  sed -n '/^## Step /,$p' "$original" |
+    awk '/^adb shell / {if (!command++) print "fastboot erase userdata"; next} {print}'
+  sed -n '/^## Step b5$/,$p' "$write_original"
+} >"$write"
+reject 'a write between boot replacement and B5' 'requires B5 as the next write step' "$lint" "$work"
 sed '/^## Step b5/,$d; /^fastboot flash/a tools/instantnoodlep-slot-b-mark' "$write_original" >"$write"
 reject 'combined flash and B5' 'each writing command needs its own' "$lint" "$work"
 sed '/blockdev --setrw/c tools/instantnoodlep-slot-b-mark' "$write_original" >"$write"
@@ -221,6 +284,8 @@ reject "ledger directory inside the supplied queue" "ledger directory must be ou
 
 sed "s/^# .*/# The owner approved this/" "$write_original" >"$write"
 reject "entry approval cannot authorize a write" "$gate_error" check_go "$run" flash-boot-b
+sed 's/^# .*/# Owner approved; step-go granted/' "$write_original" >"$write"
+reject "approval phrasing cannot authorize a write" "$gate_error" check_go "$run" flash-boot-b
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 go_field=step-go:
 sed "/^source:/a $go_field flash-boot-b $now \"Run it now.\"" "$write_original" >"$write"
@@ -251,14 +316,33 @@ reject "hard-linked ledger file" "expected a standalone regular local ledger fil
 rm -- "$ledger"
 mv -- "$work/standalone-go" "$ledger"
 check_go "$run" flash-boot-b
+TZ=America/Los_Angeles check_go "$run" flash-boot-b
+cp -- "$ledger" "$work/saved-ledger"
+sed 's/Run this step now[.]/Serial: fixture/' "$work/saved-ledger" >"$ledger"
+reject "private identifier in local ledger" "phone-queue-privacy:" check_go "$run" flash-boot-b
+sed '4p' "$work/saved-ledger" >"$ledger"
+reject "duplicate go for the same step" "expected unique writing step" check_go "$run" flash-boot-b
+write_ledger "$now" suspend-baseline
+reject "go names a step that cannot write" "expected unique writing step" check_go "$run" suspend-baseline
+write_ledger "$now"
 reject "flash go cannot authorize B5" "$gate_error" check_go "$run" b5
 reject "go for a different run" "$gate_error" check_go "$other_run" flash-boot-b
 cp -- "$ledger" "$ledger_dir/$other_run.md"
 reject "copied go in another run ledger" "$gate_error" check_go "$other_run" flash-boot-b
-for timestamp in 2020-01-01T00:00:00Z 2099-01-01T00:00:00Z "$(date -u -d "13 hours ago" +%Y-%m-%dT%H:%M:%SZ)"; do
+for timestamp in 2020-01-01T00:00:00Z 2099-01-01T00:00:00Z \
+  "$(date -u -d '721 minutes ago' +%Y-%m-%dT%H:%M:%SZ)" \
+  "$(date -u -d '1 minute' +%Y-%m-%dT%H:%M:%SZ)"; do
   write_ledger "$timestamp"
   reject "go issued at $timestamp" "$gate_error" check_go "$run" flash-boot-b
 done
+write_ledger "$(date -u -d '719 minutes ago' +%Y-%m-%dT%H:%M:%SZ)"
+check_go "$run" flash-boot-b
+# mktime rolls excess days into the next month. Construct a noncanonical
+# timestamp that would otherwise be accepted as a current approval.
+previous_month=$(date -u -d "${now:0:8}01 yesterday" +%Y-%m-%d)
+overflow_day=$((10#${previous_month:8:2} + 10#${now:8:2}))
+write_ledger "${previous_month:0:8}$overflow_day${now:10}"
+reject "noncanonical timestamp rolls into the current month" "$gate_error" check_go "$run" flash-boot-b
 write_ledger "$now" b5
 check_go "$run" b5
 sed -i "s/^outcome: pending$/outcome: pass/" "$ledger"
@@ -316,27 +400,51 @@ export real_awk
 printf '%s\n' '#!/usr/bin/env bash' '[[ ${LC_ALL:-} == C ]] || exit 99' 'exec "$real_awk" "$@"' >"$work/bin/awk"
 chmod +x "$work/bin/awk"
 env -u LC_ALL PATH="$work/bin:$PATH" "$lint" "$work"
+env -u LC_ALL PATH="$work/bin:$PATH" "$privacy" "$result"
+ln -s -- "$result" "$work/results/linked.md"
+reject 'symlink in queue' 'symbolic link in queue' "$lint" "$work"
+rm -- "$work/results/linked.md"
 
 # Construct synthetic identifier-shaped values only in temporary files.
-for pattern in mac-colon mac-dash imei imei-spaced imei-dashed imei-dotted serial serial-colon bootloader-serial prop-serial boot-serial ssid essid bssid email; do
+for pattern in mac-colon mac-dash mac-bare mac-dotted mac-underscore mac-spaced \
+  imei imei-spaced imei-dashed imei-dotted imei-slashed serial serial-colon plain-serial \
+  bootloader-plain-serial bootloader-serial prop-serial boot-serial current-serial \
+  adb-devices adb-long-devices fastboot-devices ssid interface-ssid connected-ssid essid bssid email; do
   case $pattern in
     mac-colon) value=$(printf '%02x:%02x:%02x:%02x:%02x:%02x' 2 0 0 0 0 1) ;;
     mac-dash) value=$(printf '%02x-%02x-%02x-%02x-%02x-%02x' 2 0 0 0 0 1) ;;
+    mac-bare) value=$(printf '%012x' 1) ;;
+    mac-dotted) value=$(printf '%04x.%04x.%04x' 2 0 1) ;;
+    mac-underscore) value=$(printf '%02x_%02x_%02x_%02x_%02x_%02x' 2 0 0 0 0 1) ;;
+    mac-spaced) value=$(printf '%02x %02x %02x %02x %02x %02x' 2 0 0 0 0 1) ;;
     imei) value=$(printf '%015d' 0) ;;
     imei-spaced) value=$(printf '%02d %06d %06d %01d' 0 0 0 0) ;;
     imei-dashed) value=$(printf '%02d-%06d-%06d-%01d' 0 0 0 0) ;;
     imei-dotted) value=$(printf '%02d.%06d.%06d.%01d' 0 0 0 0) ;;
+    imei-slashed) value=$(printf '%02d/%06d/%06d/%01d' 0 0 0 0) ;;
     serial) value='serialno=fixture' ;;
     serial-colon) value='serialno: fixture' ;;
+    plain-serial) value='Serial: fixture' ;;
+    bootloader-plain-serial) value='(bootloader) serial: fixture' ;;
     bootloader-serial) value='(bootloader) serialno: fixture' ;;
     prop-serial) value='[ro.serialno]: [fixture]' ;;
     boot-serial) value='androidboot.serialno fixture' ;;
+    current-serial) value='Current serial number fixture' ;;
+    adb-devices) value=$'fixture\tdevice' ;;
+    adb-long-devices) value='fixture device product:fixture model:fixture' ;;
+    fastboot-devices) value=$'fixture\tfastboot' ;;
     ssid) value='SSID: fixture' ;;
+    interface-ssid) value='wlan0: SSID fixture' ;;
+    connected-ssid) value='connected to "fixture"' ;;
     essid) value='ESSID:"fixture"' ;;
     bssid) value='BSSID=fixture' ;;
     email) value=$(printf '%s@%s' fixture example.invalid) ;;
   esac
-  printf '> [I] %s\n' "$value" >>"$request"
+  if [[ $pattern == *-devices || $pattern == interface-ssid ]]; then
+    printf '%s\n' "$value" >>"$request"
+  else
+    printf '> [I] %s\n' "$value" >>"$request"
+  fi
   reject "$pattern in request" 'phone-queue-privacy:' "$lint" "$work"
   cp -- "$original" "$request"
   printf '%s\n' "$value" >>"$result"

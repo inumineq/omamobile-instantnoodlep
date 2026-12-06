@@ -56,4 +56,4 @@ fastboot getvar all
 
 ### Rollback
 
-> [I] Before reboot, prepare a separate B5 rollback gate using the four original sectors from the same private capture and verify each read-back per BRINGUP-M1b B5. If the owner needs to reinstall the known-good image, that recovery flash also needs a subsequent separate B5 gate.
+> [I] Before reboot, prepare a separate B5 rollback gate using the four original sectors from the same private capture and verify each read-back per BRINGUP-M1b B5. If the owner needs to reinstall the known-good image, plan a separate B5 gate after the reinstall.

@@ -30,11 +30,10 @@ Commands empty and describe the action in `owner-action:`. [Lint grammar](../../
 | `owner-hands` | Required screen, button or cable action and any allowlisted reads or RAM boot. |
 | `write` | Any invocation outside those allowlists. This includes recovery commands outside the allowlist even when they do not themselves write flash. |
 
-[V] The lint normalizes free-text lines with Unicode NFKC, lowercases them,
-and replaces punctuation and whitespace with spaces. It checks for tool
-names both with format characters removed and where they mark boundaries.
-It reports the line containing a write-capable tool name unless the whole
-normalized line matches a read-only command. Commands still belong in
+[V] The lint requires ASCII request files. In free text it reports lines
+with write-capable tools, write operation tokens or block device paths.
+A whole-line match to a normalized read-only command is exempt from this
+scan. Commands still belong in
 fences, where the lint checks whole invocations. Put each writing
 invocation in its own Commands block with expected output, a stop condition
 and rollback. Plan writing rollback commands as separately gated steps or
@@ -82,6 +81,9 @@ ledger files and go records in Git. Tests can set
 `PHONE_QUEUE_LEDGER_DIR` to an external fixture directory when `CI` is
 unset. The bench accepts RAM jobs and refuses partition writes at its
 runner boundary.
+
+[V] The ledger relies on the coordinator account's filesystem permissions.
+Any process running as the owner can write it. [Ledger path check](../../../scripts/phone-queue-lint).
 
 [I] After the run, close the local ledger by replacing `pending` with the
 outcome. File a separate redacted result in Git and name the last step

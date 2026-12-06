@@ -23,13 +23,14 @@ function report(kind) {
         colon = colon ":" octet
         dash = dash "-" octet
     }
-    if (line ~ colon || line ~ dash)
+    if (line ~ colon || line ~ dash ||
+        line ~ /(^|[^[:alnum:]])([0-9a-f]{12}|[0-9a-f]{4}([.][0-9a-f]{4}){2}|[0-9a-f]{2}([_ ][0-9a-f]{2}){5})([^[:alnum:]]|$)/)
         report("MAC address")
 
     # Count digits rather than including spaces in the length. Require
     # token boundaries so SHA-256 hashes can contain long numeric substrings.
     rest = line
-    while (match(rest, /(^|[^[:alnum:]])[0-9]+(([.-]|[[:blank:]]+)[0-9]+)*([^[:alnum:]]|$)/)) {
+    while (match(rest, /(^|[^[:alnum:]])[0-9]+(([.\/-]|[[:blank:]]+)[0-9]+)*([^[:alnum:]]|$)/)) {
         token = substr(rest, RSTART, RLENGTH)
         gsub(/[^0-9]/, "", token)
         if (length(token) >= 15) {
@@ -39,10 +40,13 @@ function report(kind) {
         end = RSTART + RLENGTH - 1
         rest = substr(rest, end + (substr(rest, end, 1) ~ /[0-9]/))
     }
-    if (line ~ /serialno[]]?[[:blank:]]*[:=]|androidboot[.]serialno/)
+    if (line ~ /serialno[]]?[[:blank:]]*[:=]|androidboot[.]serialno|(^|[^[:alnum:]_])serial[[:blank:]]*:|current serial number[[:blank:]]+/ ||
+        line ~ /^[[:blank:]]*[a-z0-9_.:-]+[[:blank:]]+(device|offline|unauthorized|recovery|sideload|bootloader|fastboot)[[:blank:]]*$/ ||
+        line ~ /^[[:blank:]]*[a-z0-9_.:-]+[[:blank:]]+device[[:blank:]]+(usb|product|model|device|transport_id):/)
         report("serial identifier")
     if (line ~ /(^|[^a-z0-9_])[be]?ssid[[:blank:]]*[:=]/ ||
-        line ~ /^[[:blank:]]*([-*>][[:blank:]]*)?[be]?ssid[[:blank:]]+/)
+        line ~ /^[[:blank:]]*([-*>][[:blank:]]*)?([a-z0-9_.-]+:[[:blank:]]*)?[be]?ssid[[:blank:]]+/ ||
+        line ~ /connected to "[^"]+"/)
         report("SSID line")
     if (line ~ /[a-z0-9._%+-]+@[a-z0-9.-]+[.][a-z][a-z]+/)
         report("email address")
