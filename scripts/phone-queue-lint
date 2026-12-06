@@ -1,0 +1,468 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+export LC_ALL=C
+export TZ=UTC
+
+scripts=$(cd -- "$(dirname -- "$0")" && pwd)
+if [[ ${CI+x} && ${PHONE_QUEUE_LEDGER_DIR+x} ]]; then
+  echo 'phone-queue-lint: ledger directory override is forbidden in CI' >&2
+  exit 1
+fi
+
+repo=$(git -C "$scripts" rev-parse --show-toplevel)
+
+# Reserve the approval fields repository-wide, including files outside the queue.
+ledger_fields='^[[:space:]]*(step-go[[:space:]]*:|request-sha256[[:space:]]*:|outcome[[:space:]]*:[[:space:]]*pending([[:space:]]|$))|step-go[[:space:]]*:.*[[:space:]][0-9]{4}-[0-9]{2}-[0-9]{2}T'
+check_git_ledger() {
+  local matches status=0
+  matches=$(git -C "$repo" grep -a -l -i -E -e "$ledger_fields" "$@" --) || status=$?
+  if (( status == 0 )); then
+    printf 'phone-queue-lint: ledger data is forbidden in Git: %s\n' "$matches" >&2
+    exit 1
+  fi
+  (( status == 1 )) || exit "$status"
+}
+check_git_ledger HEAD
+check_git_ledger --cached
+check_git_ledger
+ledger_paths=(':(icase,glob)**/phone-ledger/**' ':(icase,glob)**/phone-ledger' ':(icase,glob)**/phone-ledger.*')
+committed_paths=$(git -C "$repo" ls-tree -rz --name-only HEAD |
+  awk 'BEGIN { RS = "\0" } tolower($0) ~ /(^|\/)phone-ledger([.\/]|$)/')
+staged_paths=$(git -C "$repo" ls-files -- "${ledger_paths[@]}")
+if [[ -n $committed_paths || -n $staged_paths ]]; then
+  echo 'phone-queue-lint: ledger paths are forbidden in Git' >&2
+  exit 1
+fi
+
+gate_run='' gate_step=''
+if [[ ${1:-} == --check-go && $# == 4 ]]; then
+  gate_run=$3 gate_step=$4
+  [[ $gate_run =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9]+(-[a-z0-9]+)*\.run-[1-9][0-9]*$ &&
+     $gate_step =~ ^[a-z][a-z0-9-]*$ ]] || exit 2
+  set -- "$2"
+fi
+queue=${1:-"$scripts/../docs/agents/phone-queue"}
+[[ $# -le 1 && -d $queue/requests ]] || {
+  echo 'Usage: phone-queue-lint [queue-directory] | --check-go queue-directory run-id step' >&2
+  exit 2
+}
+queue=$(cd -- "$queue" && pwd)
+
+shopt -s nullglob globstar dotglob
+requests=()
+results=()
+for file in "$queue"/requests/**/* "$queue"/results/**/*; do
+  [[ ! -L $file ]] || { echo 'phone-queue-lint: symbolic link in queue' >&2; exit 1; }
+  [[ -d $file || $file == "$queue/results/.gitkeep" ]] && continue
+  if [[ $file == "$queue"/requests/* ]]; then requests+=("$file")
+  else results+=("$file")
+  fi
+done
+(( ${#requests[@]} )) || { echo 'phone-queue-lint: no requests' >&2; exit 1; }
+for file in "${requests[@]}" "${results[@]}"; do
+  [[ -f $file && -s $file && ! -L $file ]] || {
+    printf 'phone-queue-lint: expected a nonempty regular file: %s\n' "$file" >&2
+    exit 1
+  }
+done
+"$scripts/phone-queue-privacy" "${requests[@]}" "${results[@]}"
+
+python3 -c '
+import re
+import sys
+from pathlib import Path
+
+def normalize(line):
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", line.lower()).split())
+
+tool_names = (
+    "fastboot", "dd", "sgdisk", "sfdisk", "parted", "gdisk", "mkfs", "blkdiscard",
+    "blockdev", "wipefs", "flash erase", "slot b mark", "edl", "qdl",
+    "bootctl", "qbootctl", "cryptsetup", "mke2fs", "mkswap", "e2fsck", "tune2fs",
+    "resize2fs", "fdisk", "shred", "ddrescue", "adb sideload",
+)
+tool = re.compile(r"\b(?:" + "|".join(tool_names) + r")\b")
+write_operation = re.compile(
+    r"(?<![a-z0-9_-])(?:flash|flashall|flashing|erase|format|oem|(?:--)?set[-_]active|"
+    r"snapshot[-_]update|update|[a-z]+-logical-partition|(?:--)?wipe(?:[-_][a-z0-9_-]+)?|-w)(?![a-z0-9_-])"
+)
+device_path = re.compile(r"/dev/|\bby-partlabel\b")
+read_only = {normalize("fastboot getvar " + name) for name in (
+    "all", "current-slot", "slot-successful:b", "slot-unbootable:b",
+)}
+for filename in sys.argv[1:]:
+    fence = False
+    with Path(filename).open("rb") as request:
+        for number, raw in enumerate(request, 1):
+            if not raw.isascii():
+                sys.exit(f"phone-queue-lint: {filename}:{number}: request must contain only ASCII")
+            line = raw.decode("ascii").removesuffix("\n")
+            if fence:
+                fence = line != "```"
+                continue
+            fence = line == "```sh"
+            if re.fullmatch(r"## Step [a-z][a-z0-9-]*", line):
+                continue
+            normalized = normalize(line)
+            if (normalized not in read_only and
+                    (tool.search(normalized) or write_operation.search(line.lower()) or
+                     device_path.search(line.lower()))):
+                sys.exit(f"phone-queue-lint: {filename}:{number}: write token requires its own gated Commands block")
+' "${requests[@]}"
+
+gate_hash=''
+ledger=()
+if [[ -n $gate_run ]]; then
+  for file in "${requests[@]}"; do
+    [[ ${file##*/} == "${gate_run%.run-*}.md" ]] || continue
+    sum=$(sha256sum <"$file")
+    gate_hash=${sum%% *}
+  done
+  gate_file=$(python3 -c '
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+repo, queue, run = sys.argv[1:]
+def git(*args):
+    return subprocess.check_output(["git", "-C", repo, *args])
+
+directory = Path(os.environ.get(
+    "PHONE_QUEUE_LEDGER_DIR", Path.home() / ".local/state/omamobile/phone-ledger"
+)).resolve()
+worktrees = [
+    Path(os.fsdecode(record.removeprefix(b"worktree "))).resolve()
+    for record in git("worktree", "list", "--porcelain", "-z").split(b"\0")
+    if record.startswith(b"worktree ")
+]
+common = Path(os.fsdecode(git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip(b"\n"))).resolve()
+if (any(directory.is_relative_to(root) for root in [*worktrees, common, Path(queue).resolve()])
+        or any(os.path.lexists(root / ".git") for root in [directory, *directory.parents])):
+    sys.exit("phone-queue-lint: ledger directory must be outside Git worktrees and the queue")
+
+ledger = directory / (run + ".md")
+if ledger.is_symlink() or (ledger.exists() and (not ledger.is_file() or ledger.stat().st_nlink != 1)):
+    sys.exit("phone-queue-lint: expected a standalone regular local ledger file")
+if ledger.is_file() and ledger.stat().st_size:
+    print(ledger)
+' "$repo" "$queue" "$gate_run")
+  if [[ -n $gate_file ]]; then
+    "$scripts/phone-queue-privacy" "$gate_file"
+    ledger+=("$gate_file")
+  fi
+fi
+
+awk -v request_count="${#requests[@]}" -v queue_count="$((${#requests[@]} + ${#results[@]}))" \
+    -v gate_run="$gate_run" -v gate_step="$gate_step" -v gate_hash="$gate_hash" '
+function reject(reason) {
+    printf "phone-queue-lint: %s:%d: %s\n", file, line, reason > "/dev/stderr"
+    failed = 1
+    exit 1
+}
+
+function command_class(cmd,    read, path, remote) {
+    # Match the entire invocation, including the remote command. Never
+    # tokenize by evaluating shell or permit arbitrary paths and arguments.
+    path = "/sys(/[a-zA-Z0-9_:.+-]+)+"
+    read = "(uname -r|cat /proc/(cmdline|sys/kernel/random/boot_id)|" \
+           "test -[er] " path "|cat /sys/power/(mem_sleep|state|wakeup_count)|true)"
+    remote = "(ssh root@172[.]16[.]42[.]1|adb shell)"
+    if (cmd ~ ("^" remote " \047" read "\047$") && cmd !~ /\/[.][.]?(\/|\047)/)
+        return 1
+    if (cmd ~ /^fastboot (getvar (all|current-slot|slot-successful:b|slot-unbootable:b)|boot \/[A-Za-z0-9_.+\/-]+)$/)
+        return 2
+    return 4
+}
+
+function b5_read(cmd,    prefix) {
+    prefix = "ssh root@172.16.42.1 \047"
+    return cmd == prefix "blockdev --getro /dev/sde\047" ||
+           cmd == prefix "set -eo pipefail; for l in 1 3 655356 655359; do dd if=/dev/sde bs=4096 skip=$l count=1 iflag=direct | sha256sum; done\047"
+}
+
+function current_go(timestamp,    parts, issued, now) {
+    parts = timestamp
+    gsub(/[-:TZ]/, " ", parts)
+    issued = mktime(parts "0")
+    now = systime()
+    return issued >= 0 && strftime("%Y-%m-%dT%H:%M:%SZ", issued) == timestamp &&
+           issued <= now && now - issued <= 12 * 60 * 60
+}
+
+function write_operation(cmd) {
+    # Canonicalize only the two explicit slot-B aliases. The remaining
+    # grammar matches the whole invocation, including the image argument.
+    sub(/^fastboot --slot[= ]b flash boot /, "fastboot flash boot_b ", cmd)
+    if (cmd ~ /^fastboot flash boot_b (\/[A-Za-z0-9_.+-]+)+$/ &&
+        cmd !~ /\/[.][.]?(\/|$)/)
+        return "fastboot flash boot_b"
+    if (cmd == "fastboot --set-active=b")
+        return "fastboot set-active b"
+    if (cmd == "fastboot erase userdata" || cmd == "fastboot format userdata")
+        return cmd
+    if (cmd == "fastboot -w")
+        return "fastboot wipe userdata"
+    return ""
+}
+
+function b5_command(cmd,    prefix, mark, write) {
+    # The B5 gate is the GPT transaction in BRINGUP-M1b-PLAN, not the
+    # host-side helper that prepares sector images.
+    prefix = "ssh root@172.16.42.1 \047set -e; "
+    mark = "trap \"blockdev --setro /dev/sde\" EXIT; blockdev --setrw /dev/sde; "
+    write = "for l in 1 3 655356 655359; do dd if=/tmp/b5/sde-lba$l.bin " \
+            "of=/dev/sde bs=4096 seek=$l count=1 conv=notrunc,fsync oflag=direct; done; " \
+            "blockdev --setro /dev/sde; trap - EXIT\047"
+    return cmd == prefix mark write
+}
+
+function finish_step() {
+    if (!step)
+        reject("missing step")
+    if (section != 4 || (!commands && !owner_action) || !expect || !stop || !rollback)
+        reject("each step requires Commands, Expect, Stop and Rollback")
+    if (declared < computed) {
+        if (rank_line)
+            line = rank_line
+        reject("declared class is below computed command class")
+    }
+    if (writes > 1 || embedded_write) {
+        line = embedded_write ? embedded_write : write_line
+        reject("each writing command needs its own Commands block and step")
+    }
+    if (label ~ /^b5(-|$)/ && !b5)
+        reject("B5 must contain the exact slot-B GPT transaction")
+    if (unlisted_write) {
+        line = unlisted_write
+        reject("write command is outside the permitted slot-B write forms")
+    }
+    if (pending_b5 && writes && !b5)
+        reject("boot_b flash requires B5 as the next write step")
+    if (b5 && label !~ /^b5(-|$)/)
+        reject("B5 transaction must be in a separate b5 step")
+    if (b5)
+        pending_b5 = 0
+    if (flash)
+        pending_b5 = 1
+    if (writes)
+        writing[id, label] = 1
+}
+
+function finish_file() {
+    if (!file_no)
+        return
+    if (fence)
+        reject("unclosed command block")
+    if (request) {
+        finish_step()
+        if (!source || (declared == 3 && !owner_action))
+            reject("missing source or owner action")
+        if (pending_b5)
+            reject("boot_b flash requires a following B5 step")
+        return
+    }
+    if (local_ledger) {
+        if (field["outcome"] == "pending" && current_go(go[id, gate_step]))
+            gate_found = 1
+        return
+    }
+    if (!field["outcome"] || !field["image-sha256"] || !field["kernel-release"] ||
+        !field["kernel-command-line"] || !field["kernel-observed"] || !field["command"] || !field["capture"] ||
+        !field["evidence"])
+        reject("missing result field")
+    if (field["outcome"] ~ /^(pass|fail)$/ && field["kernel-observed"] != "yes")
+        reject("pass or fail requires an observed kernel")
+    if (field["outcome"] == "invalid: bootloader-freeze" && field["kernel-observed"] != "no")
+        reject("a bootloader freeze precedes kernel observation")
+}
+
+BEGIN {
+    split("Commands Expect Stop Rollback", sections, " ")
+    split("read ram-boot owner-hands write", names, " ")
+    for (i in names)
+        classes[names[i]] = i + 0
+    date = "[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    request_id = date "-[a-z0-9]+(-[a-z0-9]+)*"
+    go_record = "^[a-z][a-z0-9-]* " request_id "[.]run-[1-9][0-9]* [0-9a-f]{64} " date
+    go_record = go_record "T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z \"[^\" ]([^\"]*[^\" ])?\"$"
+    invalid = "(bootloader-freeze|no-handover-unknown|transport|interrupted|slot-preflight|image-checksum|ram-boot)"
+}
+
+FNR == 1 {
+    finish_file()
+    file = FILENAME
+    line = FNR
+    request = ++file_no <= request_count
+    local_ledger = file_no > queue_count
+    id = FILENAME
+    sub(/^.*\//, "", id)
+    if (request) {
+        if (id !~ ("^" request_id "[.]md$"))
+            reject("invalid request filename")
+    } else if (id !~ ("^" request_id "[.]run-[1-9][0-9]*[.]md$"))
+        reject("invalid result filename")
+    sub(/[.]md$/, "", id)
+    if (seen[id]++)
+        reject("duplicate file id")
+    if (!request) {
+        sub(/[.]run-[0-9]+$/, "", id)
+        if (!seen[id])
+            reject("result has no request")
+    }
+    delete field
+    delete go
+    delete steps
+    step = source = declared = pending_b5 = owner_action = preflight = 0
+    if ($0 != "<!-- SPDX-License-Identifier: MIT -->")
+        reject("missing SPDX header")
+    next
+}
+
+{
+    line = FNR
+    if ($0 ~ /[[:cntrl:]]/)
+        reject("control character")
+    if (request && tolower($0) ~ /go[[:space:]_-]+(given|givet)|approved|godkendt|owner.{1,3}s[[:space:]_-]+go|ejerens[[:space:]_-]+go/)
+        printf "phone-queue-lint: %s:%d: warning: approval wording belongs in the local ledger\n", file, line > "/dev/stderr"
+    if (FNR == 2) {
+        if ($0 !~ /^# [^ ]/)
+            reject("missing title")
+        next
+    }
+    if ($0 == "")
+        next
+}
+
+request && fence {
+    if ($0 == "```") {
+        if (!fence_commands)
+            reject("empty command fence")
+        fence = 0
+        next
+    }
+    if ($0 ~ /^[[:space:]]|^[#~\x60]/ || $0 ~ /[[:space:]]$/)
+        reject("use one complete, unindented command per line")
+    fence_commands++
+    rank = b5_read($0) && section == 2 && label ~ /^b5(-|$)/ ? 1 : command_class($0)
+    if (rank > computed) {
+        computed = rank
+        rank_line = line
+    }
+    if (section == 1)
+        commands++
+    if (rank == 4) {
+        writes++
+        write_line = line
+        if (section != 1)
+            embedded_write = line
+        if (b5_command($0))
+            b5 = 1
+        else {
+            operation = write_operation($0)
+            if (!operation)
+                unlisted_write = line
+            if (operation == "fastboot flash boot_b" || operation == "fastboot set-active b")
+                flash = 1
+        }
+    }
+    next
+}
+
+request && /^## Step [a-z][a-z0-9-]*$/ {
+    if (!declared || !source)
+        reject("class and source must precede steps")
+    if (step)
+        finish_step()
+    step++
+    label = $3
+    if (steps[label]++)
+        reject("duplicate step id")
+    section = commands = expect = stop = rollback = writes = embedded_write = b5 = flash = unlisted_write = rank_line = write_line = 0
+    computed = owner_action ? 3 : 1
+    next
+}
+
+request && !step {
+    if (!declared && /^class: (read|ram-boot|owner-hands|write)$/)
+        declared = classes[$2]
+    else if (!source && /^source: \[V\] device\/instantnoodlep\/[A-Za-z0-9-]+-PLAN[.]md:[1-9][0-9]*(, device\/instantnoodlep\/[A-Za-z0-9-]+-PLAN[.]md:[1-9][0-9]*)*$/)
+        source = 1
+    else if (!owner_action && /^owner-action: \[I\] [^ ].*$/ && $0 !~ /\x60/)
+        owner_action = 1
+    else if (!preflight && /^preflight: \[I\] [^ ].*$/ && $0 !~ /\x60/)
+        preflight = 1
+    else
+        reject("unexpected request field")
+    next
+}
+
+request && /^### / {
+    if ($0 != "### " sections[++section])
+        reject("unexpected section")
+    next
+}
+
+request && section && $0 == "```sh" {
+    fence = 1
+    fence_commands = 0
+    next
+}
+
+request && section >= 2 && /^> \[I\] [^ ].*$/ && $0 !~ /\x60/ {
+    if (section == 2) expect++
+    if (section == 3) stop++
+    if (section == 4) rollback++
+    next
+}
+
+request { reject("expected a section, a sh fence, or an evidence-tagged prose line") }
+
+{
+    sep = index($0, ": ")
+    name = substr($0, 1, sep - 1)
+    value = substr($0, sep + 2)
+    if (!sep || value !~ /[^ ]/)
+        reject("expected a nonempty result field")
+    if (name == "step-go") {
+        split(value, approval, " ")
+        key = id SUBSEP approval[1]
+        if (!local_ledger)
+            reject("ledger data is forbidden in queue results")
+        if (!writing[key] || (key in go) ||
+            value !~ go_record)
+            reject("expected unique writing step, run ID, request SHA-256, UTC timestamp, and quoted owner words")
+        go[key] = approval[2] == gate_run && approval[3] == gate_hash ? approval[4] : ""
+        next
+    }
+    if (!local_ledger && (name ~ /^(request-sha256|run-id)$/ || (name == "outcome" && value == "pending")))
+        reject("ledger data is forbidden in queue results")
+    if ((local_ledger ? name != "outcome" :
+         name !~ /^(outcome|image-sha256|kernel-release|kernel-command-line|kernel-observed|command|capture|evidence)$/) || (name in field))
+        reject("unknown or repeated result field")
+    field[name] = value
+    if (name == "outcome" && value !~ ("^(pending|pass|fail|invalid: " invalid ")$"))
+        reject("invalid outcome or reason")
+    if (name == "kernel-observed" && value !~ /^(yes|no)$/)
+        reject("expected yes or no for kernel-observed")
+    if (name == "image-sha256" && (length(value) != 64 || value !~ /^[0-9a-f]+$/))
+        reject("expected full SHA-256")
+    if (name == "capture" && (value !~ /^captures\/[A-Za-z0-9_.\/-]+$/ ||
+        (value "/") ~ /\/([.][.]?|)\//))
+        reject("capture must be a private path under captures/")
+}
+
+END {
+    if (!failed) {
+        finish_file()
+        if (gate_run && !gate_found) {
+            file = gate_run "/" gate_step
+            line = 0
+            reject("write requires a current owner go in the selected local ledger")
+        }
+    }
+}
+' "${requests[@]}" "${results[@]}" "${ledger[@]}"
+
+printf 'ok - %d phone requests, %d results\n' "${#requests[@]}" "${#results[@]}"
