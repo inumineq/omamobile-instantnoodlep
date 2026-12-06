@@ -12,7 +12,7 @@ pkgname=usb-signaller
 pkgver=0.4.3
 pkgrel=1
 pkgdesc="Switch between different USB gadgets, keeping the controller-picked host role (draft)"
-arch=(any)
+arch=(aarch64)
 url="https://codeberg.org/DylanVanAssche/usb-signaller"
 license=(GPL-3.0-or-later) # pmaports 0080 APKBUILD
 depends=(dbus udev)
@@ -31,29 +31,29 @@ sha256sums=(
   5f72d3b0799268726c3f252bc3a62f07d5ed7279c9bce84022c2314b9ac3294b
 )
 # Codeberg/Forgejo archives extract to "<repo>/" (no commit suffix).
-builddir="$srcdir/usb-signaller"
+_srcname="usb-signaller"
 
 prepare() {
-  cd "$builddir"
+  cd "$srcdir/$_srcname" || return
   patch -Np1 -i "$srcdir/0001-main-keep-the-host-role-picked-by-the-Type-C-port-co.patch"
-  # TODO(land): vendor the cargo dependencies (cargo vendor) instead of
-  # fetching during prepare, as Arch build chroots have no network.
-  cargo fetch --target "$CHOST" --locked
 }
 
 build() {
-  cd "$builddir"
+  cd "$srcdir/$_srcname" || return
+  # TODO(land): vendor the Cargo dependencies for offline build chroots.
+  cargo fetch --locked
   cargo build --release --frozen
 }
 
 check() {
-  cd "$builddir"
+  cd "$srcdir/$_srcname" || return
   cargo test --frozen
 }
 
 package() {
-  cd "$builddir"
+  cd "$srcdir/$_srcname" || return
   install -Dm755 target/release/usb-signaller "$pkgdir/usr/bin/usb-signaller"
+  install -Dm644 usb-signaller.service -t "$pkgdir/usr/lib/systemd/system"
   local f
   for f in distro/systemd/*.service; do
     install -Dm644 "$f" "$pkgdir/usr/lib/systemd/system/$(basename "$f")"

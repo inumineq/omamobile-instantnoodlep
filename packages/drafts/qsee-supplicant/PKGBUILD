@@ -31,7 +31,7 @@ sha256sums=(
   a94eb2024d3431a7eeba63d2766ea0ad1984b6314e0c8b084ab0bb0cbaf03e08
   cc69caef30dea3f76dd2f6609f2e0fd48119841f91ab0a0c3e2accbb6be0c9a5
 )
-builddir="$srcdir/qsee-supplicant-$_commit"
+_srcname="qsee-supplicant-$_commit"
 
 # extract_inner <pmaports-patch-in-srcdir> <inner "b/" path suffix> <out file>
 extract_inner() {
@@ -45,7 +45,7 @@ extract_inner() {
 }
 
 prepare() {
-  cd "$builddir"
+  cd "$srcdir/$_srcname" || return
   extract_inner "$srcdir/0092-temp-qsee-supplicant-new-package-with-an-RPMB-listen.patch" \
     "temp/qsee-supplicant/0001-gpfs-accept-requests-up-to-the-shared-buffer-size.patch" "$srcdir/0001-gpfs-accept-requests-up-to-the-shared-buffer-size.patch"
   extract_inner "$srcdir/0092-temp-qsee-supplicant-new-package-with-an-RPMB-listen.patch" \
@@ -55,16 +55,16 @@ prepare() {
 }
 
 build() {
-  make -C "$builddir"
+  make -C "$srcdir/$_srcname"
 }
 
 check() {
-  make -C "$builddir" check
+  make -C "$srcdir/$_srcname" check
 }
 
 package() {
-  make -C "$builddir" DESTDIR="$pkgdir" install-bin install-systemd install-doc
-  install -Dm644 "$builddir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  install -Dm644 "$builddir/LICENSES/BSD-3-Clause-Clear.txt" \
+  make -C "$srcdir/$_srcname" DESTDIR="$pkgdir" install-bin install-systemd install-doc
+  install -Dm644 "$srcdir/$_srcname/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$srcdir/$_srcname/LICENSES/BSD-3-Clause-Clear.txt" \
     "$pkgdir/usr/share/licenses/$pkgname/BSD-3-Clause-Clear.txt"
 }

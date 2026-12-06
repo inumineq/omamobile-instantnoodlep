@@ -2,8 +2,7 @@
 # Packaging Nura userspace for the Arch root filesystem
 
 [V] Task V8 audits the components in §10, “Overlap med vores eget arbejde” →
-“Userspace på Arch”. The source and metadata checks below are offline
-packaging evidence. No packages were built or installed.
+“Userspace på Arch”. The checks below cover pinned sources, metadata and source preparation. No packages were built or installed.
 
 ## Source and verdict
 
@@ -16,9 +15,9 @@ held component would need if released.
 
 | Piece | Verdict | Licence evidence | Source pin | Dependencies and gates |
 | --- | --- | --- | --- | --- |
-| HexagonRPC daemon and libssc | [V] Draft daemon with five source patches, a FastRPC udev rule and registry drop-ins. The [recipe](../../packages/drafts/hexagonrpcd/PKGBUILD) excludes the [SLPI guard and unit](../../packages/drafts/hexagonrpcd/HELD.md). | [V] GPL-3.0-or-later for daemon and rule (pinned `COPYING`, NU pmaports 0004), MIT device drop-ins (NU pmaports 0006). | [V] linux-msm/hexagonrpc `435ed1cd` (0.5.0), NU `hexagonrpc-patches/` and pmaports 0004/0006. | [V] Recipe uses json-c, Meson and Linux headers. [I] Verify FastRPC, the Arch unit name and writable registry with owner-supplied SLPI/SDSP inputs. Reuse the Arch libssc package and handle the mount-matrix rule in the device package (NU pmaports 0006). |
+| HexagonRPC daemon and libssc | [V] Draft daemon with five source patches, a FastRPC udev rule and registry drop-ins. The [recipe](../../packages/drafts/hexagonrpcd/PKGBUILD) excludes the [SLPI guard and unit](../../packages/drafts/hexagonrpcd/HELD.md). | [V] GPL-3.0-or-later for daemon and rule (pinned `COPYING`, NU pmaports 0004), MIT device drop-ins (NU pmaports 0006). | [V] linux-msm/hexagonrpc `435ed1cd` (0.5.0), NU `hexagonrpc-patches/` and pmaports 0004/0006. | [V] Recipe uses json-c, Meson and Linux headers and ships a sysusers entry for `fastrpc`. The tmpfiles rule requires an owner-supplied registry at `/usr/share/qcom/sm8250/OnePlus/instantnoodlep/sensors/persist` (NU pmaports 0006). [I] Verify FastRPC, the Arch unit name and writable registry with owner-supplied SLPI/SDSP inputs. Reuse the Arch libssc package and handle the mount-matrix rule in the device package (NU pmaports 0006). |
 | iio-sensor-proxy | [V] [Draft 3.9 rebuild](../../packages/drafts/iio-sensor-proxy/PKGBUILD) with SSC enabled and the claim/open fix. | [V] GPL-3.0-or-later (pinned `meson.build` and `COPYING`). | [V] hadess/iio-sensor-proxy `0085ddf8` plus NU `iio-sensor-proxy-patches/0001`. | [V] Recipe declares D-Bus, GLib, libgudev, libssc and systemd libraries. [I] Verify sensor claim and rotation. |
-| libcamera | [V] [Draft 0.8.0](../../packages/drafts/libcamera/PKGBUILD) selects the simple pipeline and SoftISP IPA. It applies 14 patches in numeric order. Patches 0008 and 0011 require the quad-Bayer CFA prerequisite absent at the pin. Patch 0016 uses the actual `with-phase-de.patch` suffix. Stock tuning (pmaports 0055) is excluded. | [V] LGPL-2.1-or-later AND BSD-2-Clause AND CC0-1.0 (pinned `COPYING.rst`, `src/ipa/{softisp,libipa}`, shader SPDX headers and installed `uncalibrated.yaml`). | [V] camera/libcamera `df8e348d` plus NU `libcamera-patches/` 0001–0007, 0009–0010, 0012–0016. | [V] Recipe declares libyaml, systemd libraries, OpenSSL and libglvnd. [I] Verify the staged install manifest and move ABI-dependent consumers such as PipeWire to the same camera stack before device testing. |
+| libcamera | [V] [Draft 0.8.0](../../packages/drafts/libcamera/PKGBUILD) selects the simple pipeline and SoftISP IPA. It prepares with ten patches in numeric order, including 0012, which adds an optional AWB gain parameter independent of 0011. Patches 0008 and 0011 require quad-Bayer CFA support. The phase-detection series 0013–0016 is omitted because 0013 requires the grey-reference changes in 0011. Stock tuning (pmaports 0055) is excluded. | [V] LGPL-2.1-or-later AND BSD-2-Clause AND CC0-1.0 (pinned `COPYING.rst`, `src/ipa/{softisp,libipa}`, shader SPDX headers and installed `uncalibrated.yaml`). | [V] camera/libcamera `df8e348d` plus NU `libcamera-patches/` 0001–0007, 0009–0010 and 0012. | [V] Recipe declares libyaml, systemd libraries, OpenSSL and libglvnd. [I] Verify the staged install manifest and move ABI-dependent consumers such as PipeWire to the same camera stack before device testing. |
 | 81voltd | [V] [Draft](../../packages/drafts/81voltd/PKGBUILD) with QRTR discovery and bearer retry changes. | [V] GPL-2.0-or-later (pinned `LICENSE` and source headers). | [V] modem/81voltd `7c0cd944` (1.2.0), three inner patches from NU pmaports 0069/0087/0089. | [V] Recipe declares libqmi, ModemManager, QRTR and qmi-utils. [I] Resolve Arch QRTR packaging and test carrier registration and IMS. |
 | ModemManager and NetworkManager | [V] [Draft ModemManager](../../packages/drafts/modemmanager-sdx55/PKGBUILD) with six inner patches for SDX55 and the associated Nura fixes. The draft set carries no NetworkManager recipe. | [V] GPL-2.0-or-later AND LGPL-2.1-or-later (pinned `COPYING`, `COPYING.LIB` and source headers). | [V] ModemManager `7f0bf17a` plus inner patches from NU pmaports 0019/0086/0090. | [V] Recipe declares D-Bus, GLib, libmbim, libqmi, libgudev, Polkit, PPP and broadband provider data. [I] Verify Arch NetworkManager interoperability, QMAP and bearer ownership. |
 | SDX55 modem helpers | [V] [Held](../../packages/drafts/sdx55-modem/HELD.md). This covers the private-state helpers and automatic hook as well as GNSS, SIM, modem-state and supporting configuration. | [V] Grant unestablished (NU `modem/`, no repository-wide licence). | [V] NU `modem/`. | [V] NU `modem/README.md` and `install.sh` describe Python, systemd, udev and QMI/QRTR integration. [I] Release conditions are in the hold note. |
@@ -42,16 +41,15 @@ held component would need if released.
 
 ## Verification
 
-- [V] Recomputed SHA-256 for seven cached upstream archives and fetched each
-  retained raw source at NU. Compared the fetched bytes with
-  `git show <pin>:<path>`. The corrected camera 0016 URL returns the
-  pinned patch bytes.
-- [V] `bash -n` and `packages/drafts/check-drafts <cache>` pass for the
-  seven recipes. The checker rejects missing and altered patches.
-- [V] Ran each retained recipe's patch application on a freshly unpacked
-  cached archive. Libcamera applies all 14 retained patches with GNU patch
-  offsets and fuzz. The usb-signaller check bypassed Cargo dependency
-  fetching after patch application.
+- [V] `packages/drafts/check-drafts <cache>` ran
+  `makepkg --printsrcinfo` and `SRCDEST=<cache> makepkg -o -A -d` on all
+  seven recipes. The checker verified 26 cached patch files. Makepkg
+  validated the pinned archives and applied the retained series. Libcamera
+  0002 applied with fuzz. usb-signaller prepares without Cargo downloads.
+- [V] The previous direct patch replay missed a failed libcamera 0013
+  hunk and bypassed makepkg's source-directory setup. Round 2 reproduced
+  both errors with the pinned sources. The current patch set excludes
+  0013–0016 and resolves source paths inside the recipe functions.
 - [V] `scripts/trail-lite lint` passes. `command -v namcap` finds no
   executable on the validation host.
 - [I] Compilation, package contents, installation and runtime behavior

@@ -42,7 +42,7 @@ sha256sums=(
   28f1f620a55a40d3c902ab9b15e1b5720001a7b57af22d8d33b9139306ca82d4
   f8c0af8b07cda4eedaea8a488ee684fc7d19923440a5a0d2603755620667bc10
 )
-builddir="$srcdir/hexagonrpc-$_commit"
+_srcname="hexagonrpc-$_commit"
 
 # extract_inner <pmaports-patch-in-srcdir> <inner "b/" path suffix> <out file>
 # Pulls one file's diff out of a Nura pmaports patch so it can be applied or
@@ -58,7 +58,7 @@ extract_inner() {
 }
 
 prepare() {
-  cd "$builddir"
+  cd "$srcdir/$_srcname" || return
   patch -Np1 -i "$srcdir/0001-hexagonrpcd-serve-sns_reg_version-next-to-the-sensor.patch"
   patch -Np1 -i "$srcdir/0002-hexagonrpcd-listener-fetch-input-buffers-larger-than.patch"
   patch -Np1 -i "$srcdir/0003-hexagonrpcd-listener-dispatch-method-IDs-above-30.patch"
@@ -74,7 +74,7 @@ prepare() {
 }
 
 build() {
-  meson setup output "$builddir" --prefix=/usr --buildtype=release
+  meson setup output "$srcdir/$_srcname" --prefix=/usr --buildtype=release
   meson compile -C output
 }
 
@@ -86,4 +86,6 @@ package() {
   install -Dm644 "$srcdir/hexagonrpcd-sdsp.conf" \
     "$pkgdir/usr/lib/systemd/system/hexagonrpcd-sdsp.service.d/writable-registry.conf"
   install -Dm644 "$srcdir/hexagonrpcd.tmpfiles" "$pkgdir/usr/lib/tmpfiles.d/hexagonrpcd.conf"
+  install -d "$pkgdir/usr/lib/sysusers.d"
+  printf 'u fastrpc - "FastRPC service account"\n' > "$pkgdir/usr/lib/sysusers.d/hexagonrpcd.conf"
 }

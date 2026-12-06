@@ -10,7 +10,7 @@ pkgname=iio-sensor-proxy
 pkgver=3.9
 pkgrel=1
 pkgdesc="IIO sensors to D-Bus proxy, with Qualcomm SSC support and the instantnoodlep startup fix (draft)"
-arch=(any)
+arch=(aarch64)
 url="https://gitlab.freedesktop.org/hadess/iio-sensor-proxy"
 license=(GPL-3.0-or-later) # pinned meson.build and COPYING
 depends=(dbus glib2 libgudev libssc systemd-libs)
@@ -28,15 +28,15 @@ sha256sums=(
   800682aa591fc672e959d2f3a43d1f4f7160a4c1cdabffd0ebff2bb8f3bb29be
   44a34abeb712c1e169dab3c44946c497fb7307e6c5a8344d9421c1e5f302fc3e
 )
-builddir="$srcdir/iio-sensor-proxy-$_commit"
+_srcname="iio-sensor-proxy-$_commit"
 
 prepare() {
-  cd "$builddir"
+  cd "$srcdir/$_srcname" || return
   patch -Np1 -i "$srcdir/0001-main-Start-sensors-claimed-while-they-were-being-ope.patch"
 }
 
 build() {
-  meson setup output "$builddir" \
+  meson setup output "$srcdir/$_srcname" \
     --prefix=/usr --buildtype=release \
     -Dssc-support=enabled \
     -Dsystemdsystemunitdir=/usr/lib/systemd/system \

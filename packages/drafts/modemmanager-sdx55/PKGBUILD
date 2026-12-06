@@ -21,7 +21,7 @@ depends=(dbus glib2 libmbim libqmi libgudev polkit ppp mobile-broadband-provider
 makedepends=(meson gobject-introspection libmbim libqmi libgudev polkit
              systemd bash-completion) # TODO(land): gtk-doc/vala if docs are built
 provides=(modemmanager="${pkgver%%_*}" libmm-glib="${pkgver%%_*}")
-conflicts=(modemmanager)
+conflicts=(modemmanager libmm-glib)
 
 _commit=7f0bf17ab518cd78925cf7e53cc0d5c42f88b41a # gitlab.freedesktop.org/mobile-broadband/ModemManager
 _nura=498f76983128d04bda7afde4b0954e427883ed0f    # darknagel/oneplus-instantnoodlep-nura-unofficial
@@ -39,7 +39,7 @@ sha256sums=(
   68ee4851bdb803c71eefea7de1bcd4d76a2d928f69243d2b8a8b7a9147910550
   241317bf78e3f546997e37fd16b09700364e3d1bce0dc6ff7e8e157e4bc74ca4
 )
-builddir="$srcdir/ModemManager-$_commit"
+_srcname="ModemManager-$_commit"
 
 # extract_inner <pmaports-patch-in-srcdir> <inner "b/" path suffix> <out file>
 extract_inner() {
@@ -53,7 +53,7 @@ extract_inner() {
 }
 
 prepare() {
-  cd "$builddir"
+  cd "$srcdir/$_srcname" || return
   extract_inner "$srcdir/0019-temp-modemmanager-fork-for-the-SDX55-on-MHI-and-QRTR.patch" \
     "temp/modemmanager/0001-intel-XMM7360-fix-big-endian-handling-of-ASN-integer.patch" "$srcdir/mm-0001.patch"
   extract_inner "$srcdir/0019-temp-modemmanager-fork-for-the-SDX55-on-MHI-and-QRTR.patch" \
@@ -75,7 +75,7 @@ prepare() {
 }
 
 build() {
-  meson setup output "$builddir" \
+  meson setup output "$srcdir/$_srcname" \
     --prefix=/usr --buildtype=release \
     -Dsystemd_journal=false \
     -Dpolkit=permissive \

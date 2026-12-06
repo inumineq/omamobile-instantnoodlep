@@ -12,7 +12,7 @@ pkgname=81voltd
 pkgver=1.2.0
 pkgrel=1
 pkgdesc="Server-side implementation of IMS Data service on QMI/QRTR, instantnoodlep QRTR patches (draft)"
-arch=(any)
+arch=(aarch64)
 url="https://gitlab.nura.eco/modem/81voltd"
 license=(GPL-2.0-or-later) # pmaports 0069 APKBUILD
 depends=(libqmi modemmanager qrtr qmi-utils) # qrtr: not in Arch repos, needs its own package
@@ -34,7 +34,7 @@ sha256sums=(
   b7801ee99926ae2c17e64f7aa5a6c1ec3696cc0bfa44aabfb2bd6c1e3025b414
   0261a80e156e2895d5ae88ec184ed9a7147c1d8a222ef30867c3465ea4b5e341
 )
-builddir="$srcdir/81voltd-$_commit"
+_srcname="81voltd-$_commit"
 
 # extract_inner <pmaports-patch-in-srcdir> <inner "b/" path suffix> <out file>
 extract_inner() {
@@ -48,7 +48,7 @@ extract_inner() {
 }
 
 prepare() {
-  cd "$builddir"
+  cd "$srcdir/$_srcname" || return
   extract_inner "$srcdir/0069-temp-81voltd-accept-the-QRTR-modem-on-any-node.patch" \
     "temp/81voltd/0001-qvd-modem-accept-QRTR-ports-of-any-node.patch" "$srcdir/0001-qvd-modem-accept-QRTR-ports-of-any-node.patch"
   extract_inner "$srcdir/0087-temp-81voltd-try-again-when-the-bearer-cannot-be-cre.patch" \
@@ -61,7 +61,7 @@ prepare() {
 }
 
 build() {
-  meson setup output "$builddir" --prefix=/usr --buildtype=release
+  meson setup output "$srcdir/$_srcname" --prefix=/usr --sysconfdir=/etc --buildtype=release
   meson compile -C output
 }
 
@@ -71,4 +71,6 @@ check() {
 
 package() {
   DESTDIR="$pkgdir" meson install --no-rebuild -C output
+  rm -- "$pkgdir/etc/init.d/81voltd"
+  rmdir -- "$pkgdir/etc/init.d"
 }

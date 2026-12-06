@@ -34,10 +34,6 @@ source=(
   "$_nura_raw/libcamera-patches/0009-software_isp-Calculate-the-statistics-for-every-seco.patch"
   "$_nura_raw/libcamera-patches/0010-ipa-softisp-af-Climb-from-the-current-lens-position.patch"
   "$_nura_raw/libcamera-patches/0012-ipa-libipa-awb-Add-an-optional-minGain-tuning-value.patch"
-  "$_nura_raw/libcamera-patches/0013-software_isp-Pass-a-phase-detection-result-to-the-IP.patch"
-  "$_nura_raw/libcamera-patches/0014-pipeline-simple-Capture-the-phase-detection-stream-o.patch"
-  "$_nura_raw/libcamera-patches/0015-ipa-softisp-af-Jump-to-focus-with-phase-detection.patch"
-  "$_nura_raw/libcamera-patches/0016-pipeline-simple-Prefer-the-sensor-mode-with-phase-de.patch"
 )
 sha256sums=(
   a12cb93dfa08d9f9d598f06b9efc408cc86a909ff00db634b670254438f2e654
@@ -51,16 +47,13 @@ sha256sums=(
   2060ffd6dcc7639376345698bfd185d4de7eba78a4289a5d3870e08fee26fa3c
   8c8e00c5f2acca189f9e841f0d401df324709c471f60accf9d272dc2b9b9e4da
   6fd8411c7b16c0856cb0a722c93d5a3bf41e1f038022473dbe3dbb22f2463a36
-  1a44c98128e10828f42f230c9ad9291552322980a5d436bf7eb6ca392fce61e1
-  2fae370f93f590c2d290b0e9c647efb5b7848e7f9b107fb917fa4f59121aad5e
-  7a45ae69fbcbb84209bae9085ec484d4d5b208fba8ea6d8a80e110ba7dd6f87c
-  f7fbb1ab5857ff4501e456c279fd8b041a98dfc17695d69efd5215dcfbae74d7
 )
-builddir="$srcdir/libcamera-$_commit"
+_srcname="libcamera-$_commit"
 
 prepare() {
-  cd "$builddir"
-  # 0008 and 0011 require the quad-Bayer CFA patch absent from this base.
+  cd "$srcdir/$_srcname" || return
+  # 0008 and 0011 require quad-Bayer CFA support. The phase-detection
+  # series (0013–0016) requires the grey-reference changes from 0011.
   patch -Np1 -i "$srcdir/0001-libcamera-camera_sensor-Add-Samsung-S5K3M5-sensor-pr.patch"
   patch -Np1 -i "$srcdir/0002-libcamera-camera_sensor-Add-IMX586-IMX689-and-GC5035.patch"
   patch -Np1 -i "$srcdir/0003-libcamera-software_isp-Add-a-sharpness-measure-to-th.patch"
@@ -71,14 +64,10 @@ prepare() {
   patch -Np1 -i "$srcdir/0009-software_isp-Calculate-the-statistics-for-every-seco.patch"
   patch -Np1 -i "$srcdir/0010-ipa-softisp-af-Climb-from-the-current-lens-position.patch"
   patch -Np1 -i "$srcdir/0012-ipa-libipa-awb-Add-an-optional-minGain-tuning-value.patch"
-  patch -Np1 -i "$srcdir/0013-software_isp-Pass-a-phase-detection-result-to-the-IP.patch"
-  patch -Np1 -i "$srcdir/0014-pipeline-simple-Capture-the-phase-detection-stream-o.patch"
-  patch -Np1 -i "$srcdir/0015-ipa-softisp-af-Jump-to-focus-with-phase-detection.patch"
-  patch -Np1 -i "$srcdir/0016-pipeline-simple-Prefer-the-sensor-mode-with-phase-de.patch"
 }
 
 build() {
-  meson setup output "$builddir" --prefix=/usr --buildtype=release \
+  meson setup output "$srcdir/$_srcname" --prefix=/usr --buildtype=release \
     -Dauto_features=disabled -Dpipelines=simple -Dipas=softisp \
     -Dudev=enabled -Dsoftisp-gpu=enabled
   meson compile -C output
@@ -86,6 +75,6 @@ build() {
 
 package() {
   DESTDIR="$pkgdir" meson install --no-rebuild -C output
-  install -Dm644 "$builddir"/LICENSES/{LGPL-2.1-or-later,BSD-2-Clause,CC0-1.0}.txt \
+  install -Dm644 "$srcdir/$_srcname"/LICENSES/{LGPL-2.1-or-later,BSD-2-Clause,CC0-1.0}.txt \
     -t "$pkgdir/usr/share/licenses/$pkgname"
 }
