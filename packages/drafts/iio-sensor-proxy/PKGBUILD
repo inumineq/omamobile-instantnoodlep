@@ -12,7 +12,7 @@ pkgrel=1
 pkgdesc="IIO sensors to D-Bus proxy, with Qualcomm SSC support and the instantnoodlep startup fix (draft)"
 arch=(any)
 url="https://gitlab.freedesktop.org/hadess/iio-sensor-proxy"
-license=(GPL-2.0-or-later) # pmaports 0035 APKBUILD
+license=(GPL-3.0-or-later) # pinned meson.build and COPYING
 depends=(dbus glib2 libgudev libssc systemd-libs)
 makedepends=(meson glib2 libgudev polkit libssc systemd)
 

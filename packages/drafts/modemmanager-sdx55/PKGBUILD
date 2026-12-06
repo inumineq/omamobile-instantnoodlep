@@ -16,13 +16,12 @@ pkgrel=1
 pkgdesc="ModemManager patched for the OnePlus 8 Pro SDX55 modem on MHI/QRTR (draft)"
 arch=(aarch64)
 url="https://www.freedesktop.org/wiki/Software/ModemManager"
-license=(GPL-2.0-or-later LGPL-2.1-or-later) # pmaports 0019 APKBUILD
+license=('GPL-2.0-or-later AND LGPL-2.1-or-later') # pmaports 0019 APKBUILD
 depends=(dbus glib2 libmbim libqmi libgudev polkit ppp mobile-broadband-provider-info)
 makedepends=(meson gobject-introspection libmbim libqmi libgudev polkit
              systemd bash-completion) # TODO(land): gtk-doc/vala if docs are built
 provides=(modemmanager="${pkgver%%_*}" libmm-glib="${pkgver%%_*}")
 conflicts=(modemmanager)
-options=(!check)
 
 _commit=7f0bf17ab518cd78925cf7e53cc0d5c42f88b41a # gitlab.freedesktop.org/mobile-broadband/ModemManager
 _nura=498f76983128d04bda7afde4b0954e427883ed0f    # darknagel/oneplus-instantnoodlep-nura-unofficial
@@ -38,7 +37,7 @@ sha256sums=(
   018b1d62ca4e2a05a903b706bd63e34663622594caf5384490c4900503aefc8c
   1879a5049cd2a73479dd8f39b9959077ea9110dc645f04715db815be24530d97
   68ee4851bdb803c71eefea7de1bcd4d76a2d928f69243d2b8a8b7a9147910550
-  241317bf78e3f546997e37fd16b09700364d3e1d1bce0dc6ff7e8e157e4bc74ca
+  241317bf78e3f546997e37fd16b09700364e3d1bce0dc6ff7e8e157e4bc74ca4
 )
 builddir="$srcdir/ModemManager-$_commit"
 
@@ -67,10 +66,12 @@ prepare() {
     "temp/modemmanager/0005-iface-modem-simple-disconnect-only-its-own-bearers.patch" "$srcdir/mm-0005.patch"
   extract_inner "$srcdir/0090-temp-modemmanager-keep-the-IMS-bearer-no-WDS-event-r.patch" \
     "temp/modemmanager/0006-bearer-qmi-do-not-ask-for-WDS-event-reports.patch" "$srcdir/mm-0006.patch"
-  local p
-  for p in "$srcdir"/mm-000*.patch; do
-    patch -Np1 -i "$p"
-  done
+  patch -Np1 -i "$srcdir/mm-0001.patch"
+  patch -Np1 -i "$srcdir/mm-0002.patch"
+  patch -Np1 -i "$srcdir/mm-0003.patch"
+  patch -Np1 -i "$srcdir/mm-0004.patch"
+  patch -Np1 -i "$srcdir/mm-0005.patch"
+  patch -Np1 -i "$srcdir/mm-0006.patch"
 }
 
 build() {

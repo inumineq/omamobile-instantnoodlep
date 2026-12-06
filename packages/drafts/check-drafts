@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+if [[ $# != 1 || ! -d ${1:-} ]]; then
+  printf 'Usage: %s PATCH_CACHE_DIRECTORY\n' "${0##*/}" >&2
+  exit 2
+fi
+
+cache=$(cd -- "$1" && pwd -P)
+drafts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+shopt -s nullglob
+recipes=("$drafts"/*/PKGBUILD)
+if (( ${#recipes[@]} == 0 )); then
+  printf 'No draft PKGBUILDs found in %s\n' "$drafts" >&2
+  exit 1
+fi
+
+for recipe in "${recipes[@]}"; do
+  directory=${recipe%/*}
+  name=${directory##*/}
+  metadata=$(cd -- "$directory" && makepkg --printsrcinfo)
+  sources=()
+  hashes=()
+  while IFS= read -r line; do
+    case "${line%% = *}" in
+      $'\tsource') sources+=("${line#* = }") ;;
+      $'\tsha256sums') hashes+=("${line#* = }") ;;
+      $'\tsource_'*|$'\tsha256sums_'*)
+        printf '%s: expected unqualified source and sha256sums arrays\n' "$name" >&2
+        exit 1
+        ;;
+    esac
+  done <<< "$metadata"
+
+  if (( ${#sources[@]} == 0 || ${#sources[@]} != ${#hashes[@]} )); then
+    printf '%s: source and sha256sums counts must match\n' "$name" >&2
+    exit 1
+  fi
+
+  patches=0
+  for index in "${!sources[@]}"; do
+    source=${sources[index]}
+    location=${source#*::}
+    filename=${source%%::*}
+    filename=${filename##*/}
+    if [[ $filename != *.patch && $filename != *.diff && $location != *.patch && $location != *.diff ]]; then
+      continue
+    fi
+    if [[ ! ${hashes[index]} =~ ^[0-9a-f]{64}$ || ! -f $cache/$filename ]]; then
+      printf '%s: missing SHA-256 or cached file for %s\n' "$name" "$filename" >&2
+      exit 1
+    fi
+    actual=$(sha256sum < "$cache/$filename")
+    if [[ ${actual%% *} != "${hashes[index]}" ]]; then
+      printf '%s: SHA-256 mismatch for %s\n' "$name" "$filename" >&2
+      exit 1
+    fi
+    patches=$((patches + 1))
+  done
+  printf '%s: makepkg metadata OK, %d patch checksums OK\n' "$name" "$patches"
+done

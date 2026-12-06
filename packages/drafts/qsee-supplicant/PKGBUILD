@@ -16,7 +16,7 @@ pkgrel=1
 pkgdesc="Userspace services for Qualcomm QSEECOM trusted applications, with RPMB listener (draft)"
 arch=(aarch64)
 url="https://github.com/wrobelda/qsee-supplicant"
-license=(BSD-2-Clause BSD-3-Clause-Clear) # pmaports 0092 APKBUILD
+license=('BSD-2-Clause AND BSD-3-Clause-Clear') # pmaports 0092 APKBUILD
 makedepends=(linux-headers make)
 
 _commit=36e06680cf7f690fccbdcd07abc2a64c4bb061d8 # wrobelda/qsee-supplicant

@@ -4,8 +4,8 @@
 #
 # DRAFT (swarm task V8, sw-nura-userspace, 2026-12-05) — not built into any
 # image. hexagonrpcd = linux-msm/hexagonrpc v0.5.0 plus the five
-# instantnoodlep sensor-registry patches from the Nura reference clone, plus
-# slpi-guard and the fastrpc udev rule. Stock SLPI/SDSP firmware, libs and
+# instantnoodlep sensor-registry patches from the Nura reference clone and the fastrpc
+# udev rule. The SLPI guard script and unit are held (see HELD.md). Stock SLPI/SDSP firmware, libs and
 # sensor config are NOT packaged: they come from the owner's own partitions at
 # first boot (docs/research/nura-userspace-packaging.md).
 pkgname=hexagonrpcd
@@ -14,10 +14,9 @@ pkgrel=1
 pkgdesc="Qualcomm HexagonFS daemon, with instantnoodlep writable sensor-registry patches (draft)"
 arch=(aarch64)
 url="https://github.com/linux-msm/hexagonrpc"
-license=(GPL-3.0-or-later) # upstream COPYING + pmaports 0004 APKBUILD
+license=('GPL-3.0-or-later AND MIT') # upstream COPYING and pmaports 0004/0006 APKBUILD
 depends=(json-c)
 makedepends=(linux-headers meson)
-options=(!check)
 
 _commit=435ed1cd68e20f8a9fe4871233ed1f8ce7ccf9e8 # linux-msm/hexagonrpc tag v0.5.0
 _nura=498f76983128d04bda7afde4b0954e427883ed0f    # darknagel/oneplus-instantnoodlep-nura-unofficial
@@ -32,8 +31,6 @@ source=(
   "$_nura_raw/hexagonrpc-patches/0005-hexagonrpcd-support-writing-files-in-a-writable-pers.patch"
   "$_nura_raw/pmaports-patches/0004-temp-hexagonrpcd-fork-to-let-the-sensor-DSP-write-it.patch"
   "$_nura_raw/pmaports-patches/0006-oneplus-instantnoodlep-enable-sensors.patch"
-  "$_nura_raw/sensors/slpi-guard.sh"
-  "$_nura_raw/sensors/slpi-guard.service"
 )
 sha256sums=(
   ad44b4e2a031f41a3982e02f957c2ba546378f145822e9034348612b9a1334db
@@ -42,10 +39,8 @@ sha256sums=(
   6dbdab0afca965c4e42adeb4780bf22e213d0c43c585c2969eef5a7e9c5a4eb1
   1ef798607822aff261171b591ef72f3a44fec86f16b5d1417dec648335b7f10c
   9f0cb9675844b3560dffbdb247b49b23bd8fdd310a4062294a2e5485bde72b7b
-  1879a5049cd2a73479dd8f39b9959077ea9110dc645f04715db815be24530d97
-  3c9fbab00562420e00d5317e5a4de00efb2650b20e2a1c8f582dadab2ec1a0e2
-  12752cb72e44e8d12f8e57cba01460425f1118432634aae6f17f1ed8377f3c66
-  4e33bf8875e8d364860721db83207f7051097e2036ab52cc57f483fcb00dabae
+  28f1f620a55a40d3c902ab9b15e1b5720001a7b57af22d8d33b9139306ca82d4
+  f8c0af8b07cda4eedaea8a488ee684fc7d19923440a5a0d2603755620667bc10
 )
 builddir="$srcdir/hexagonrpc-$_commit"
 
@@ -91,7 +86,4 @@ package() {
   install -Dm644 "$srcdir/hexagonrpcd-sdsp.conf" \
     "$pkgdir/usr/lib/systemd/system/hexagonrpcd-sdsp.service.d/writable-registry.conf"
   install -Dm644 "$srcdir/hexagonrpcd.tmpfiles" "$pkgdir/usr/lib/tmpfiles.d/hexagonrpcd.conf"
-  # Stops the SLPI after repeated crashes instead of an RPMh-timeout loop.
-  install -Dm755 "$srcdir/slpi-guard.sh" "$pkgdir/usr/bin/slpi-guard"
-  install -Dm644 "$srcdir/slpi-guard.service" -t "$pkgdir/usr/lib/systemd/system"
 }
