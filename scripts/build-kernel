@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+allow_mismatch=false
+if [[ ${1:-} == --allow-toolchain-mismatch ]]; then
+    allow_mismatch=true
+    shift
+fi
+if [[ $# != 4 ]]; then
+    echo "Usage: $0 [--allow-toolchain-mismatch] KERNEL_REPO COMMIT FULL_CONFIG NEW_OUTPUT_DIR" >&2
+    exit 2
+fi
+
+export LC_ALL=C TZ=UTC
+# Keep the release suffix in CONFIG_LOCALVERSION and suppress SCM suffixes.
+export KBUILD_BUILD_USER=kbuild KBUILD_BUILD_HOST=kbuild KBUILD_BUILD_VERSION=1
+export KBUILD_BUILD_TIMESTAMP='1970-01-01 00:00:00 UTC'
+unset KCONFIG_CONFIG KBUILD_OUTPUT INSTALL_MOD_PATH MAKEFLAGS MFLAGS
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+pin=$root/device/instantnoodlep/kernel-daily.toolchain
+clang_pin=$(sed -n 's/^clang=//p' "$pin")
+lld_pin=$(sed -n 's/^lld=//p' "$pin")
+clang_version=$(clang --version)
+clang_version=${clang_version%%$'\n'*}
+lld_version=$(ld.lld --version)
+lld_version=${lld_version%%$'\n'*}
+version_pattern='^([0-9]+\.[0-9]+\.[0-9]+)([[:space:]]|$)'
+toolchain_match=true
+if ! [[ -n $clang_pin && -n $lld_pin &&
+    ${clang_version#*clang version } =~ $version_pattern && ${BASH_REMATCH[1]} == "$clang_pin" &&
+    ${lld_version#LLD } =~ $version_pattern && ${BASH_REMATCH[1]} == "$lld_pin" ]]; then
+    toolchain_match=false
+    printf 'Toolchain mismatch. Expected clang %s and LLD %s. Found [%s] and [%s].\n' \
+        "$clang_pin" "$lld_pin" "$clang_version" "$lld_version" >&2
+    "$allow_mismatch" || exit 1
+fi
+
+repo=$(realpath -- "$1")
+commit=$(git -C "$repo" rev-parse --verify --end-of-options "$2^{commit}")
+tree=$(git -C "$repo" rev-parse "$commit^{tree}")
+config=$(realpath -- "$3")
+[[ -f $config ]] || { echo "Missing config: $config" >&2; exit 1; }
+input_hash=$(sha256sum < "$config")
+
+mkdir -- "$4"
+out=$(realpath -- "$4")
+mkdir "$out/source" "$out/build" "$out/staging"
+git -C "$repo" archive "$commit" | tar -xf - -C "$out/source"
+cp -- "$config" "$out/build/.config"
+
+kmake=(make -C "$out/source" O="$out/build" ARCH=arm64 LLVM=1 LOCALVERSION=)
+dtb=qcom/sm8250-oneplus-instantnoodlep.dtb
+"${kmake[@]}" olddefconfig
+if ! cmp -s -- "$config" "$out/build/.config"; then
+    echo "Warning: olddefconfig changed the input config. See artifacts/kernel.config." >&2
+fi
+"${kmake[@]}" -j"${JOBS:-$(nproc)}" Image.gz "$dtb" modules
+image=$out/build/arch/arm64/boot/Image
+image_size=$(python3 - "$image" <<'PY'
+import sys
+
+with open(sys.argv[1], "rb") as image:
+    header = image.read(64)
+if len(header) != 64 or header[56:60] != b"ARM\x64":
+    sys.exit("Invalid arm64 Image header")
+size = int.from_bytes(header[16:24], "little")
+# device/instantnoodlep/KERNEL-SIZE.md, section 4
+if not 0 < size <= 0x2b60000:
+    sys.exit(f"arm64 image_size {size:#x} outside allowed range (1..0x2b60000)")
+print(f"{size:#x}")
+PY
+)
+release=$(cat "$out/build/include/config/kernel.release")
+"${kmake[@]}" INSTALL_MOD_PATH="$out/staging" DEPMOD=true modules_install
+rm -f -- "$out/staging/lib/modules/$release/build" "$out/staging/lib/modules/$release/source"
+
+stripped_modules_hash=$("$root/scripts/compare-kernel-build" --module-hash "$out/staging/lib/modules/$release")
+
+artifacts=$out/artifacts
+mkdir "$artifacts"
+cp -- "$image" "$image.gz" "$out/build/arch/arm64/boot/dts/$dtb" "$artifacts/"
+cp -- "$out/build/.config" "$artifacts/kernel.config"
+modules=modules-$release.tar.zst
+tar -C "$out/staging" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+    -cf - "lib/modules/$release" | zstd -q -o "$artifacts/$modules"
+
+(
+    cd -- "$artifacts"
+    {
+        printf 'commit=%s\ntree=%s\nrelease=%s\nimage_size=%s\n' "$commit" "$tree" "$release" "$image_size"
+        printf 'clang=%s\nlld=%s\ntoolchain_match=%s\n' "$clang_version" "$lld_version" "$toolchain_match"
+        printf 'input_config_sha256=%s\nstripped_modules_sha256=%s\n' "${input_hash%% *}" "$stripped_modules_hash"
+        printf 'LOCALVERSION=\nKBUILD_BUILD_USER=%s\nKBUILD_BUILD_HOST=%s\n' \
+            "$KBUILD_BUILD_USER" "$KBUILD_BUILD_HOST"
+        printf 'KBUILD_BUILD_VERSION=%s\nKBUILD_BUILD_TIMESTAMP=%s\n\n' \
+            "$KBUILD_BUILD_VERSION" "$KBUILD_BUILD_TIMESTAMP"
+        sha256sum Image Image.gz "${dtb##*/}" "$modules" kernel.config
+    } > manifest.tmp
+    mv -- manifest.tmp manifest.txt
+)
+printf 'Manifest: %s\n' "$artifacts/manifest.txt"

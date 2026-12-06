@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Fake argv runner. FAKE_PHONE_DIR holds mutable state, separate from fixtures.
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+state=${FAKE_PHONE_DIR:?Set FAKE_PHONE_DIR to a scratch directory}
+mode=$(<"$state/mode")
+generation=$(<"$state/generation")
+printf '%s\n' "$*" >>"$state/calls"
+
+usb=${BENCH_USB_SYSFS:-$state/usb}
+iface=$usb/1-1:1.0
+usb_connect() {
+  mkdir -p "$usb/usb1" "$iface"
+  printf 'ff\n' >"$iface/bInterfaceClass"
+  printf '42\n' >"$iface/bInterfaceSubClass"
+  printf '03\n' >"$iface/bInterfaceProtocol"
+}
+usb_disconnect() {
+  if [[ -d $iface ]]; then
+    rm -- "$iface/bInterfaceClass" "$iface/bInterfaceSubClass" "$iface/bInterfaceProtocol"
+    rmdir -- "$iface"
+  fi
+}
+daily() {
+  usb_disconnect
+  printf '%s\n' daily >"$state/mode"
+  printf '%s\n' "$((generation + 1))" >"$state/generation"
+}
+case "$1" in
+  fastboot)
+    if [[ $mode == frozen-after-okay ]]; then sleep 60; exit 1; fi
+    if [[ $mode == slow-ram || $mode == fleeting-ram || $mode == very-slow-ram ]]; then sleep 60; exit 1; fi
+    [[ $mode == bootloader ]] || exit 1
+    case "$2" in
+      getvar)
+        answer=${3//:/-}
+        [[ -f $root/answers/$answer ]] || exit 2
+        if [[ -f $state/$answer ]]; then
+          cat -- "$state/$answer" >&2
+        else
+          cat -- "$root/answers/$answer" >&2
+        fi
+        if [[ $3 == slot-unbootable:b ]]; then
+          if [[ -f $state/replace-image ]]; then
+            printf 'changed\n' >"$(<"$state/replace-image")"
+          elif [[ -f $state/delete-image ]]; then
+            rm -- "$(<"$state/delete-image")"
+            rm -- "$state/delete-image"
+          fi
+        fi ;;
+      boot)
+        case ${3##*/} in
+          freeze.img)
+            # ABL stays in fastboot. A hard freeze also hangs this call.
+            if [[ -f $state/hard-freeze ]]; then
+              printf '%s\n' frozen >"$state/mode"
+              sleep 60
+            fi ;;
+          frozen-after-okay.img) printf '%s\n' frozen-after-okay >"$state/mode" ;;
+          freeze-drop.img) usb_disconnect; printf '%s\n' frozen-without-usb >"$state/mode" ;;
+          no-ssh.img) usb_disconnect; printf '%s\n' ram-no-ssh >"$state/mode" ;;
+          ambiguous.img)
+            usb_disconnect
+            rmdir -- "$usb/usb1"
+            printf '%s\n' ram-no-ssh >"$state/mode" ;;
+          slow-ram.img|fleeting-ram.img|very-slow-ram.img)
+            usb_disconnect
+            printf '%s\n' "${3##*/}" | sed 's/\.img$//' >"$state/mode"
+            # One second of SSH wait and one second of getvar timeout
+            # pass before the candidate can first answer in recovery.
+            # The very slow case first answers in the final window.
+            if [[ ${3##*/} == slow-ram.img ]]; then sleep 2; fi
+            delay=2
+            if [[ ${3##*/} == very-slow-ram.img ]]; then delay=7; fi
+            printf '%s\n' "$((EPOCHSECONDS + delay))" >"$state/ssh-ready" ;;
+          *) usb_disconnect; printf '%s\n' ram >"$state/mode" ;;
+        esac ;;
+      reboot) daily ;;
+      *) exit 2 ;;
+    esac ;;
+  ssh)
+    if [[ $mode == ram-no-ssh && -f $state/resume-ssh ]]; then
+      if [[ $(<"$state/resume-ssh") == daily-first && ${!#} == 'uname -r' ]]; then
+        : >"$state/resume-ssh"
+        cat -- "$root/answers/daily-release"
+        exit 0
+      fi
+      rm -- "$state/resume-ssh"
+      printf '%s\n' ram >"$state/mode"
+      mode=ram
+    fi
+    if [[ $mode == slow-ram || $mode == fleeting-ram || $mode == very-slow-ram ]]; then
+      (( EPOCHSECONDS >= $(<"$state/ssh-ready") )) || exit 255
+      if [[ $mode == fleeting-ram ]]; then
+        printf '%s\n' ram-no-ssh >"$state/mode"
+      else
+        printf '%s\n' ram >"$state/mode"
+      fi
+      mode=ram
+    fi
+    [[ $mode == daily || $mode == ram ]] || exit 255
+    command=${!#}
+    case "$command" in
+      'uname -r')
+        if [[ -f $state/linger && ! -f $state/linger-pid ]]; then
+          sleep 60 </dev/null >/dev/null 2>&1 &
+          printf '%s\n' "$!" >"$state/linger-pid"
+        fi
+        cat -- "$root/answers/$mode-release" ;;
+      'cat /proc/sys/kernel/random/boot_id')
+        printf '00000000-0000-0000-0000-%012x\n' "$generation" ;;
+      'systemctl reboot --reboot-argument=bootloader')
+        usb_connect
+        printf '%s\n' bootloader >"$state/mode" ;;
+      'systemctl reboot')
+        daily
+        if [[ -n ${FAKE_INTERRUPT_PID:-} && $generation == 3 ]]; then
+          kill -KILL "$FAKE_INTERRUPT_PID"
+        fi ;;
+      true) [[ $mode == ram ]] ;;
+      'test -r /sys/'*) [[ $mode == ram && -r $root${command:8} ]] ;;
+      'test -e /sys/'*) [[ $mode == ram && -e $root${command:8} ]] ;;
+      *) exit 2 ;;
+    esac ;;
+  *) exit 2 ;;
+esac

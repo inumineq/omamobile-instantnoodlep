@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MIT
+name: Host checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check-all:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Enable user namespaces for the encryption fixture
+        run: |
+          if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - name: Run host checks in Arch Linux
+        env:
+          CHECK_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          range=HEAD
+          if [[ -n "$CHECK_BASE" && "$CHECK_BASE" != 0000000000000000000000000000000000000000 ]]; then
+            range="$CHECK_BASE..HEAD"
+          fi
+          # Reap orphaned fixture writers and allow unshare -Ur inside Docker.
+          docker run --rm --init --security-opt seccomp=unconfined \
+            --security-opt apparmor=unconfined \
+            --volume "$GITHUB_WORKSPACE:/checkout:ro" archlinux:latest bash -ec '
+              pacman-key --init
+              pacman -Syu --noconfirm --needed git gcc clang lld llvm zstd make jq python shellcheck dtc cpio openssh patch gnupg diffutils ripgrep
+              useradd --create-home checker
+              cp -a /checkout /tmp/repo
+              chown -R checker:checker /tmp/repo
+              cd /tmp/repo
+              runuser -u checker -- scripts/check-all --no-skip "$@"
+            ' bash \
+            --allow-skip 'tests/instantnoodlep-cryptroot-qemu: missing host tools: qemu-system-x86_64, busybox' \
+            --allow-skip 'tests/instantnoodlep-touch-unlock-qemu: qemu-system-x86_64 is not installed' \
+            --allow-skip 'tests/instantnoodlep-probe: pure patch checks: set OMAMOBILE to an upstream checkout' \
+            --allow-skip 'tests/instantnoodlep-probe: initramfs build and refusal checks: set OMAMOBILE' \
+            --allow-skip 'tests/instantnoodlep-probe: AOSP header and cpio read-back checks: set MKBOOTIMG beside unpack_bootimg.py; cpio tools are required' \
+            --allow-skip 'tests/instantnoodlep-probe: generated-DTB refusals and both happy paths: key/cpio/AOSP prerequisites are incomplete; set OMAMOBILE' \
+            --allow-skip 'tests/instantnoodlep-kernel-config: config parity needs an exported daily kernel tree and the original daily config' \
+            "$range"

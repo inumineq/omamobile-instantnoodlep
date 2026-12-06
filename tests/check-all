@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Exercise discovery and the exit status in an isolated fixture.
+set -euo pipefail
+
+# Git aliases and rebases export repository overrides into linked worktrees.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM \
+  GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_SHALLOW_FILE GIT_PREFIX GIT_NAMESPACE \
+  GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE
+root=$(cd -- "${BASH_SOURCE[0]%/*}/.." && pwd)
+fixture=$(mktemp -d)
+trap 'rm -rf -- "$fixture"' EXIT
+
+cd -- "$fixture"
+mkdir -p scripts tests/nested tests/fixtures/fake-phone packages/example/test
+cp "$root/scripts/check-all" scripts/
+git init -q
+git -c user.name=Fixture -c user.email=fixture \
+  -c commit.gpgsign=false commit --allow-empty -qm fixture
+for check in tests/pass tests/nested/check packages/example/test/all \
+  scripts/check-commit-emails scripts/trail-lite; do
+  printf '#!/bin/sh\nexit 0\n' >"$check"
+  chmod +x "$check"
+done
+printf '#!/bin/sh\nexit 99\n' >tests/fixtures/fake-phone/run
+chmod +x tests/fixtures/fake-phone/run
+printf 'fixture data\n' >tests/data.c
+
+scripts/check-all HEAD >output
+for check in tests/pass tests/nested/check packages/example/test/all \
+  scripts/check-commit-emails 'scripts/trail-lite lint'; do
+  grep -F "$check" output | grep -Eq '[[:space:]]PASS$'
+done
+if grep -Eq 'tests/data\.c|tests/fixtures/' output; then
+  echo 'Fixture data unexpectedly ran' >&2
+  exit 1
+fi
+
+# Simulate a caller exporting a different repository into the runner.
+git init -q victim
+git -C victim -c user.name=Victim -c user.email=fixture \
+  -c commit.gpgsign=false commit --allow-empty -qm victim
+victim_head=$(git -C victim rev-parse HEAD)
+cp victim/.git/config victim.config
+printf '%s\n' '#!/bin/sh' 'set -eu' 'git config fixture.checked true' \
+  'git -c user.name=Fixture -c user.email=fixture -c commit.gpgsign=false commit --allow-empty -qm touched' >tests/pass
+GIT_DIR="$fixture/victim/.git" GIT_WORK_TREE="$fixture/victim" \
+  GIT_COMMON_DIR="$fixture/victim/.git" GIT_INDEX_FILE="$fixture/victim/.git/index" \
+  scripts/check-all HEAD >output
+test "$(git -C victim rev-parse HEAD)" = "$victim_head"
+cmp victim.config victim/.git/config
+test "$(git config fixture.checked)" = true
+printf '%s\n' 'ok - inherited Git overrides did not reach tests'
+
+printf '#!/bin/sh\nprintf "SKIP - missing fixture input\\n"\n' >tests/skip
+chmod +x tests/skip
+scripts/check-all HEAD >output
+grep -Fq 'tests/skip: missing fixture input' output
+status=0
+scripts/check-all --no-skip HEAD >output || status=$?
+test "$status" -eq 1
+grep -Eq '^tests/skip +FAIL \(unexpected skip\)$' output
+scripts/check-all --no-skip --allow-skip 'tests/skip: missing fixture input' HEAD >output
+
+printf '#!/bin/sh\nexit 0\n' >tests/no-execute
+printf '#!/bin/sh\nexit 42\n' >tests/fail
+chmod +x tests/fail
+status=0
+scripts/check-all HEAD >output || status=$?
+test "$status" -eq 1
+grep -Fxq 'Test entry point is not executable: tests/no-execute' output
+grep -Eq '^tests/no-execute +FAIL \(126\)$' output
+grep -Eq '^tests/fail +FAIL \(42\)$' output
+grep -Eq '^scripts/trail-lite lint +PASS$' output
+printf '%s\n' 'ok - discovered tests, reported a planted failure, and continued'
+
+mkdir bin
+ln -s "$(command -v bash)" bin/bash
+status=0
+PATH="$fixture/bin" scripts/check-all HEAD >output 2>&1 || status=$?
+test "$status" -eq 2
+grep -Fq 'missing required tool: shellcheck' output
+printf '%s\n' 'ok - missing ShellCheck was named'

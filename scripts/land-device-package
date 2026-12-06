@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Fold staged device package change fragments into a squash candidate.
+set -euo pipefail
+export LC_ALL=C
+die() { printf 'land-device-package: %s\n' "$*" >&2; exit 1; }
+
+cd "$(git rev-parse --show-toplevel)"
+package=omamobile-device-instantnoodlep
+dir=packages/$package
+manifest=tools/omamobile-localrepo-packages.tsv
+shopt -s nullglob
+fragments=()
+for file in "$dir"/changes.d/*.md; do
+    [[ $file == "$dir/changes.d/README.md" ]] || fragments+=("$file")
+done
+(( ${#fragments[@]} )) || exit 0
+
+current=$(<"$dir/version")
+[[ $current =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+    die 'expected a numeric major.minor.patch in version'
+patch=${current##*.}
+# Carry across trailing nines without converting the whole patch to an integer.
+if [[ $patch =~ ^([0-9]*)([0-8])(9*)$ ]]; then
+    nines=${BASH_REMATCH[3]}
+    patch="${BASH_REMATCH[1]}$(( BASH_REMATCH[2] + 1 ))${nines//9/0}"
+else
+    patch="1${patch//9/0}"
+fi
+version="${current%.*}.$patch"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+{
+    printf '\n## Version %s\n\n' "$version"
+    for file in "${fragments[@]}"; do
+        [[ -f $file && ! -L $file ]] || die "fragment must be a regular file: $file"
+        awk '
+            NR == 1 && $0 == "<!-- SPDX-License-Identifier: MIT -->" { next }
+            NF { entry = $0; count++ }
+            END {
+                if (count != 1 || entry ~ /^[[:space:]]|[[:cntrl:]]/) exit 1
+                print "- " entry
+            }
+        ' "$file" || die "fragment must contain one unindented summary line: $file"
+    done
+} > "$tmp/notes"
+
+awk -F '|' -v OFS='|' -v package="$package" -v version="$version-1" '
+    $1 == package {
+        if (NF != 4) exit 1
+        $3 = version
+        count++
+    }
+    { print }
+    END { if (count != 1) exit 1 }
+' "$manifest" > "$tmp/manifest" || die 'expected one valid device row in the localrepo manifest'
+
+printf '%s\n' "$version" > "$dir/version"
+cat "$tmp/notes" >> "$dir/README.md"
+cat "$tmp/manifest" > "$manifest"
+git rm --quiet --force -- "${fragments[@]}"
+git add -- "$dir/version" "$dir/README.md" "$manifest"
+printf '%s\n' "$version"

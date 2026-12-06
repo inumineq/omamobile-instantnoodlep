@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Exercise landing using a fixture repo and a local-only origin.
+set -euo pipefail
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+src=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export LAND_TEST_DIR=$tmp
+fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
+
+if [[ ${1:-} != --fixture ]]; then
+    git init -q -b main "$tmp/other"
+    cp "$tmp/other/.git/config" "$tmp/config"
+    GIT_DIR="$tmp/other/.git" GIT_WORK_TREE="$tmp/other" "$src/tests/land" --fixture
+    cmp -s "$tmp/config" "$tmp/other/.git/config" || fail 'inherited Git repo config changed'
+    printf 'ok - inherited Git directory and worktree left alone\n'
+    exit 0
+fi
+
+git init -q --bare "$tmp/origin.git"
+git init -q -b main "$tmp/work"
+cd "$tmp/work"
+email="fixture$(printf '\100')users.noreply.github.com"
+git config user.name Fixture
+git config user.email "$email"
+git remote add origin "$tmp/origin.git"
+package=packages/omamobile-device-instantnoodlep
+manifest=tools/omamobile-localrepo-packages.tsv
+mkdir -p scripts "$package/changes.d" docs/agents/reviews tools
+cp "$src/scripts/land" "$src/scripts/land-device-package" scripts/
+printf '%s\n' '# Package' > "$package/README.md"
+printf '0.0.10\n' > "$package/version"
+printf '# Fragment instructions\n' > "$package/changes.d/README.md"
+printf 'other|any|2-1|-\nomamobile-device-instantnoodlep|aarch64|0.0.6-1|-\n' > "$manifest"
+printf '%s\n' '#!/usr/bin/env bash' 'set -eu' \
+    'cd -- "${BASH_SOURCE[0]%/*}/.."' \
+    'test "$PWD" != "$LAND_TEST_DIR/work"' \
+    'test ! -e "$LAND_TEST_DIR/fail"' \
+    'if [[ -e "$LAND_TEST_DIR/block" ]]; then' \
+    '    touch "$LAND_TEST_DIR/checking"' \
+    '    while [[ -e "$LAND_TEST_DIR/block" ]]; do sleep 0.02; done' \
+    'fi' > scripts/check-all
+chmod +x scripts/check-all
+git add .
+git commit -qm base
+git push -q origin main
+base=$(git rev-parse HEAD)
+
+publish_fixture() {
+    git add .
+    git commit -qm "docs(reviews): add fixture review (#$1)"
+    git push -q origin "HEAD:refs/pull/$1/head"
+    git switch -q main
+}
+
+for pr in 1 2 3; do
+    git switch -qc "fixture-$pr" "$base"
+    mkdir -p docs/agents/reviews
+    printf 'Change from fixture %s.\n' "$pr" > "$package/changes.d/fixture-$pr.md"
+    printf 'Device file for fixture %s.\n' "$pr" > "$package/payload-$pr"
+    printf 'Independent review for fixture %s.\n' "$pr" > "docs/agents/reviews/$pr.md"
+    publish_fixture "$pr"
+done
+git switch -qc fixture-4 "$base"
+printf '0.0.99\n' > "$package/version"
+publish_fixture 4
+git switch -qc fixture-5 "$base"
+printf 'Code without review\n' > scripts/example
+publish_fixture 5
+stale_head=$(git rev-parse fixture-5)
+git switch -q fixture-5
+mkdir -p docs/agents/reviews
+printf 'Independent review for fixture 5.\n' > docs/agents/reviews/5.md
+git add docs/agents/reviews/5.md
+git commit -qm 'add delayed review'
+expected_head=$(git rev-parse HEAD)
+git switch -q main
+
+for pr in 6 7; do
+    git switch -qc "fixture-$pr" "$base"
+    mkdir -p docs/agents/reviews
+    printf 'Independent review for fixture %s.\n' "$pr" > "docs/agents/reviews/$pr.md"
+    if [[ $pr == 6 ]]; then
+        printf '#!/usr/bin/env bash\nexit 0\n' > scripts/check-all
+    else
+        git rm -q scripts/check-all
+    fi
+    publish_fixture "$pr"
+done
+
+land() {
+    local pr=${!#} title
+    title="Fixture $pr"
+    if [[ $pr == 1 ]]; then title+=" (#$pr)"; fi
+    PATH="${LAND_FIXTURE_PATH:-$PATH}" scripts/land --title "$title" "$@"
+}
+
+refuses() {
+    local message=$1
+    shift
+    if land "$@" > "$tmp/refusal" 2>&1; then
+        fail "unexpected success for $*"
+    fi
+    if ! grep -Fq "$message" "$tmp/refusal"; then
+        cat "$tmp/refusal" >&2
+        fail "missing refusal for $*"
+    fi
+}
+
+refuses 'PR edits the device package version' 4
+refuses 'code PR needs a nonempty new review file' 5
+refuses "PR ref is at $stale_head, expected $expected_head, retry" --expected-head "$expected_head" 5
+mkdir "$tmp/no-flock"
+ln -s "$(command -v bash)" "$tmp/no-flock/bash"
+LAND_FIXTURE_PATH="$tmp/no-flock" refuses 'flock is missing' 1
+touch "$tmp/fail"
+refuses 'scripts/check-all failed' 1
+refuses 'scripts/check-all failed' 6
+refuses 'scripts/check-all failed' 7
+rm "$tmp/fail"
+land --dry-run --expected-head "$(git rev-parse fixture-3)" 3 | grep -q 'device 0.0.11'
+land --dry-run 6 > "$tmp/land"
+land --dry-run 7 > "$tmp/land"
+mkdir "$tmp/with-gh"
+printf '%s\n' '#!/usr/bin/env bash' 'set -eu' \
+    'test "$*" = "pr view 3 --json title --jq .title"' \
+    'printf "%s\n" "Title from PR metadata"' > "$tmp/with-gh/gh"
+chmod +x "$tmp/with-gh/gh"
+PATH="$tmp/with-gh:$PATH" scripts/land --dry-run 3 | grep -Fq 'Title from PR metadata (#3)'
+[[ $(git rev-parse HEAD) == "$base" && -z $(git status --porcelain) ]] ||
+    fail 'failed or dry-run landing changed main'
+
+touch "$tmp/block"
+land 3 > "$tmp/first" 2>&1 &
+first_pid=$!
+for (( attempt = 0; attempt < 250; attempt++ )); do
+    [[ -e $tmp/checking ]] && break
+    kill -0 "$first_pid" 2>/dev/null || break
+    sleep 0.02
+done
+[[ -e $tmp/checking ]] || { cat "$tmp/first" >&2; fail 'first landing never entered check-all'; }
+refuses 'another landing is running in this repository' 1
+rm "$tmp/block"
+wait "$first_pid" || { cat "$tmp/first" >&2; fail 'first landing failed'; }
+
+check_result() {
+    local pr=$1 version=$2
+    [[ $(<"$package/version") == "$version" ]] || fail "expected version $version"
+    grep -Fxq "omamobile-device-instantnoodlep|aarch64|$version-1|-" "$manifest" ||
+        fail 'device manifest version differs'
+    grep -Fxq 'other|any|2-1|-' "$manifest" || fail 'unrelated manifest row changed'
+    grep -Fxq -- "- Change from fixture $pr." "$package/README.md" || fail 'release note missing'
+    [[ ! -e $package/changes.d/fixture-$pr.md ]] || fail 'landed fragment remains'
+    [[ $(git log -1 --format=%s) == "Fixture $pr (#$pr) (device $version)" ]] ||
+        fail 'squash subject differs'
+    [[ $(git log -1 --format='%ae %ce') == "$email $email" ]] ||
+        fail 'squash identity differs'
+    if git merge-base --is-ancestor "fixture-$pr" HEAD; then
+        fail 'squash unexpectedly includes the PR branch commits'
+    fi
+}
+
+check_result 3 0.0.11
+for order in '3 1 2' '1 2 3' '1 3 2' '2 1 3' '2 3 1' '3 2 1'; do
+    patch=10
+    if [[ $order != '3 1 2' ]]; then git reset --hard -q "$base"; fi
+    mapfile -t prs < <(printf '%s\n' "$order" | tr ' ' '\n')
+    for pr in "${prs[@]}"; do
+        ((patch += 1))
+        if [[ $order != '3 1 2' || $pr != 3 ]]; then land "$pr" > "$tmp/land"; fi
+        check_result "$pr" "0.0.$patch"
+    done
+    [[ $(git rev-list --count "$base"..HEAD) == 3 ]] || fail 'expected three squash commits'
+    [[ $(git rev-list --count --merges "$base"..HEAD) == 0 ]] || fail 'unexpected merge commit'
+    [[ $(git --git-dir="$tmp/origin.git" rev-parse main) == "$base" ]] || fail 'published fixture main'
+done
+refuses 'already landed' 2
+printf 'ok - all six landing orders, PR titles, stale heads, missing flock, trusted check-all and original refusals\n'

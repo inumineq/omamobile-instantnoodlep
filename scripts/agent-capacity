@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Usage: scripts/agent-capacity [ssh-host ...]
+set -u
+export LC_ALL=C
+
+clis=(claude codex vibe opencode orca)
+version_pattern='[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(-(alpha|beta|rc)(\.[0-9]{1,6}|[0-9]{1,6})?)?'
+expiry_pattern='[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])'
+
+usage() {
+    printf "Usage: %s [ssh-host ...]\n" "${0##*/}"
+    printf "%s\n" \
+        "Remote lookups use the remote login shell PATH." \
+        "Version and auth probes report unknown without timeout or gtimeout." \
+        "JSON auth checks require jq. opencode auth list contacts the network."
+}
+
+probe_command() {
+    if command -v timeout >/dev/null 2>&1; then
+        timeout -k 2 10 "$@" </dev/null
+    elif command -v gtimeout >/dev/null 2>&1; then
+        gtimeout -k 2 10 "$@" </dev/null
+    else
+        return 125
+    fi
+}
+
+cli_version() {
+    local cli=$1 raw prefix suffix=''
+    raw=$(probe_command "$cli" --version 2>/dev/null) || return
+    prefix="(${cli} )?"
+    case $cli in
+        claude) suffix='( \(Claude Code\))?' ;;
+        codex) prefix='(codex(-cli)? )?' ;;
+        opencode|orca) prefix="${prefix}v?" ;;
+    esac
+    if [[ $raw =~ ^${prefix}($version_pattern)${suffix}$ ]]; then
+        # Prefix capture groups vary by CLI. Remove only known decorations.
+        raw=${raw% (Claude Code)}
+        raw=${raw##* }
+        printf '%s\n' "${raw#v}"
+    fi
+}
+
+cli_auth() {
+    local cli=$1 raw rc=0
+    case $cli in
+        claude)
+            command -v jq >/dev/null 2>&1 || return
+            raw=$(probe_command claude auth status --json 2>/dev/null) || rc=$?
+            # Claude returns 1 for a logged-out status.
+            (( rc <= 1 )) || return
+            printf '%s\n' "$raw" | jq -sr --arg expiry "^$expiry_pattern$" '
+                select(length == 1) | .[0] |
+                if .loggedIn == false then "logged out|unknown"
+                elif .loggedIn == true then
+                    (if .authMethod == "claude.ai" then "subscription login"
+                     elif .authMethod == "api_key" or .authMethod == "api_key_helper" then "API key"
+                     else "unknown" end) + "|" +
+                    (.loginExpiresAt | if type == "string" and test($expiry)
+                       then . else "unknown" end)
+                else "unknown|unknown" end' 2>/dev/null
+            ;;
+        codex)
+            # Codex writes login status to stderr, potentially with a masked key.
+            raw=$(probe_command codex login status 2>&1) || rc=$?
+            if (( rc == 0 )); then
+                case $raw in
+                    'Logged in using ChatGPT') printf 'subscription login|unknown\n' ;;
+                    'Logged in using an API key'|'Logged in using an API key - '*|'Logged in using Amazon Bedrock API key')
+                        printf 'API key|unknown\n' ;;
+                esac
+            elif (( rc == 1 )) && [[ $raw == 'Not logged in' ]]; then
+                printf 'logged out|unknown\n'
+            fi
+            ;;
+        opencode)
+            command -v jq >/dev/null 2>&1 || return
+            raw=$(probe_command opencode auth list --format json 2>/dev/null) || return
+            # A configured key is evidence of an available method. Other
+            # integration types don't establish a subscription or expiry.
+            printf '%s\n' "$raw" | jq -sr '
+                select(length == 1) | .[0] | select(type == "array") |
+                if any(.[].connections[]; .type == "credential" and .method == "key")
+                then "API key|unknown" else "unknown|unknown" end' 2>/dev/null
+            ;;
+    esac
+}
+
+probe() {
+    local cli version auth
+    for cli in "${clis[@]}"; do
+        version=missing
+        auth='unknown|unknown'
+        if command -v "$cli" >/dev/null 2>&1; then
+            version=$(cli_version "$cli")
+            auth=$(cli_auth "$cli")
+        fi
+        printf '%s|%s|%s\n' "$cli" "${version:-unknown}" "${auth:-unknown|unknown}"
+    done
+}
+
+print_rows() {
+    local host=$1 data=$2 cli row version auth expiry
+    local fields="($version_pattern|missing|unknown)\|(subscription login|API key|logged out|unknown)\|($expiry_pattern|unknown)"
+    for cli in "${clis[@]}"; do
+        version=unknown auth=unknown expiry=unknown
+        # Validate remote output too, including anything printed by SSH startup.
+        while IFS= read -r row; do
+            if [[ $row =~ ^${cli}\|${fields}$ ]]; then
+                IFS='|' read -r _ version auth expiry <<< "$row"
+                break
+            fi
+        done <<< "$data"
+        printf '%-20s %-10s %-16s %-19s %s\n' "$host" "$cli" "$version" "$auth" "$expiry"
+    done
+}
+
+if [[ ${1:-} == --probe && $# == 1 ]]; then
+    probe
+    exit
+fi
+
+if [[ ${1:-} == --help && $# == 1 ]]; then
+    usage
+    exit
+fi
+
+for host in "$@"; do
+    if [[ ! $host =~ ^([a-zA-Z0-9_][a-zA-Z0-9_.-]*@)?[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$ ]]; then
+        usage >&2
+        exit 2
+    fi
+done
+
+printf '%-20s %-10s %-16s %-19s %s\n' Host CLI Version Authentication Expiry
+print_rows local "$(probe)"
+result=0
+for host in "$@"; do
+    label=${host##*@}
+    # Use the account shell to load its login PATH, then run the Bash probe.
+    # Reserve 255 for SSH transport failures.
+    if data=$(ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 \
+            -o ServerAliveCountMax=2 -- "$host" \
+            '"$SHELL" -l -c "exec bash -s -- --probe" || exit 1' \
+            < "${BASH_SOURCE[0]}" 2>/dev/null); then
+        print_rows "$label" "$data"
+    else
+        if [[ $? == 255 ]]; then
+            printf "%-20s %-10s %-16s %-19s %s\n" "$label" - unreachable - -
+        else
+            print_rows "$label" ""
+        fi
+        printf "SSH probe failed for %s\n" "$label" >&2
+        result=1
+    fi
+done
+exit "$result"

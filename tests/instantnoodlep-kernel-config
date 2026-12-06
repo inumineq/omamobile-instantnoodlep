@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+fragment=$root/device/instantnoodlep/kernel-daily.config
+awk '
+    /^CONFIG_[a-zA-Z0-9_]+=/ { split($0, parts, "="); name = parts[1] }
+    /^# CONFIG_[a-zA-Z0-9_]+ is not set$/ { name = $2 }
+    /^[[:space:]]*$/ || /^# / && !/^# CONFIG_/ { next }
+    {
+        if (!name || seen[name]++) {
+            print "Invalid or duplicate config entry: " $0 > "/dev/stderr"
+            failed = 1
+        }
+        name = ""
+    }
+    END { exit failed }
+' "$fragment"
+grep -Fxq 'CONFIG_LOCALVERSION="-instantnoodlep-k3-daily2-qce-gmu-typec"' "$fragment"
+echo "ok - daily config fragment syntax and release suffix"
+
+if [[ $# == 0 ]]; then
+    echo "SKIP - config parity needs an exported daily kernel tree and the original daily config"
+    exit 0
+fi
+if [[ $# != 2 ]]; then
+    echo "Usage: $0 EXPORTED_DAILY_KERNEL_SOURCE ORIGINAL_DAILY_CONFIG" >&2
+    exit 2
+fi
+source=$(realpath -- "$1")
+reference=$(realpath -- "$2")
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+unset KCONFIG_CONFIG KBUILD_OUTPUT
+export LC_ALL=C
+
+make_config=(make -s -C "$source" O="$work" ARCH=arm64 LLVM=1 LOCALVERSION=)
+"${make_config[@]}" defconfig
+mv -- "$work/.config" "$work/base.config"
+(
+    cd -- "$work"
+    "$source/scripts/kconfig/merge_config.sh" -m -Q -O "$work" \
+        base.config "$fragment"
+)
+"${make_config[@]}" olddefconfig
+
+# Drop only the generated kernel banner and numeric/text tool version values.
+# Keep local release and every feature/capability probe in the comparison.
+normalize() {
+    sed -E '/^# Linux\/arm64 .* Kernel Configuration$/d;
+        /^CONFIG_(CC_VERSION_TEXT|GCC_VERSION|CLANG_VERSION|AS_VERSION|LD_VERSION|LLD_VERSION|RUSTC_VERSION|RUSTC_LLVM_VERSION|RUSTC_LLVM_MAJOR_VERSION|PAHOLE_VERSION)=/d' "$1"
+}
+
+normalize "$reference" > "$work/expected"
+normalize "$work/.config" > "$work/actual"
+diff -u "$work/expected" "$work/actual"
+echo "ok - daily config matches the original apart from version metadata"
