@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: MIT
+# shellcheck shell=bash
+# shellcheck disable=SC2034,SC2154 # makepkg consumes metadata and supplies pkgdir/srcdir.
+#
+# DRAFT (swarm task V8, sw-nura-userspace, 2026-12-05) — not built into any
+# image. Rebuild of extra/iio-sensor-proxy 3.9 with the Nura claim/open fix
+# and libssc (SSC) support enabled, so the SLPI sensors reach the D-Bus proxy
+# and screen rotation works (docs/research/nura-userspace-packaging.md).
+pkgname=iio-sensor-proxy
+pkgver=3.9
+pkgrel=1
+pkgdesc="IIO sensors to D-Bus proxy, with Qualcomm SSC support and the instantnoodlep startup fix (draft)"
+arch=(aarch64)
+url="https://gitlab.freedesktop.org/hadess/iio-sensor-proxy"
+license=(GPL-3.0-or-later) # pinned meson.build and COPYING
+depends=(dbus glib2 libgudev libssc systemd-libs)
+makedepends=(meson glib2 libgudev polkit libssc systemd)
+
+_commit=0085ddf8ecb173a1c5fcf2344aa40e561125354f # gitlab.freedesktop.org/hadess/iio-sensor-proxy tag 3.9
+_nura=498f76983128d04bda7afde4b0954e427883ed0f     # darknagel/oneplus-instantnoodlep-nura-unofficial
+_nura_raw="https://raw.githubusercontent.com/darknagel/oneplus-instantnoodlep-nura-unofficial/$_nura"
+
+source=(
+  "https://gitlab.freedesktop.org/hadess/iio-sensor-proxy/-/archive/$_commit/iio-sensor-proxy-$_commit.tar.gz"
+  "$_nura_raw/iio-sensor-proxy-patches/0001-main-Start-sensors-claimed-while-they-were-being-ope.patch"
+)
+sha256sums=(
+  800682aa591fc672e959d2f3a43d1f4f7160a4c1cdabffd0ebff2bb8f3bb29be
+  44a34abeb712c1e169dab3c44946c497fb7307e6c5a8344d9421c1e5f302fc3e
+)
+_srcname="iio-sensor-proxy-$_commit"
+
+prepare() {
+  cd "$srcdir/$_srcname" || return
+  patch -Np1 -i "$srcdir/0001-main-Start-sensors-claimed-while-they-were-being-ope.patch"
+}
+
+build() {
+  meson setup output "$srcdir/$_srcname" \
+    --prefix=/usr --buildtype=release \
+    -Dssc-support=enabled \
+    -Dsystemdsystemunitdir=/usr/lib/systemd/system \
+    -Dudevrulesdir=/usr/lib/udev/rules.d
+  meson compile -C output
+}
+
+package() {
+  DESTDIR="$pkgdir" meson install --no-rebuild -C output
+  # The accelerometer mount matrix (-1,0,0;0,-1,0;0,0,-1) is device config:
+  # it ships with the device package's udev rules, not here.
+}

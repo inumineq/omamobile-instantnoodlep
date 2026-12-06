@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: MIT
+# shellcheck shell=bash
+# shellcheck disable=SC2034,SC2154 # makepkg consumes metadata and supplies pkgdir/srcdir.
+#
+# Draft libcamera 0.8.0 with Nura's sensor and software ISP patches.
+# pmaports 0055 contains stock tuning and is excluded.
+# See docs/research/nura-userspace-packaging.md for the ABI gate.
+pkgname=libcamera
+pkgver=0.8.0
+pkgrel=1
+pkgdesc="Linux camera framework, 0.8.0 with instantnoodlep sensor and software-ISP patches (draft)"
+arch=(aarch64)
+url="https://libcamera.org/"
+# Pinned COPYING.rst and SPDX tags cover the core, softisp/libipa and
+# the uncalibrated softisp YAML installed by this configuration.
+license=('LGPL-2.1-or-later AND BSD-2-Clause AND CC0-1.0')
+depends=(libyaml systemd-libs openssl libglvnd)
+makedepends=(meson python python-jinja python-ply python-yaml)
+provides=(libcamera=0.8.0)
+
+_commit=df8e348d64b4932a0676256ed24f0da3ee9438bc # gitlab.freedesktop.org/camera/libcamera tag v0.8.0
+_nura=498f76983128d04bda7afde4b0954e427883ed0f    # darknagel/oneplus-instantnoodlep-nura-unofficial
+_nura_raw="https://raw.githubusercontent.com/darknagel/oneplus-instantnoodlep-nura-unofficial/$_nura"
+
+source=(
+  "https://gitlab.freedesktop.org/camera/libcamera/-/archive/$_commit/libcamera-$_commit.tar.gz"
+  "$_nura_raw/libcamera-patches/0001-libcamera-camera_sensor-Add-Samsung-S5K3M5-sensor-pr.patch"
+  "$_nura_raw/libcamera-patches/0002-libcamera-camera_sensor-Add-IMX586-IMX689-and-GC5035.patch"
+  "$_nura_raw/libcamera-patches/0003-libcamera-software_isp-Add-a-sharpness-measure-to-th.patch"
+  "$_nura_raw/libcamera-patches/0004-libcamera-simple-Pass-focus-lens-controls-to-and-fro.patch"
+  "$_nura_raw/libcamera-patches/0005-ipa-softisp-Add-contrast-detection-autofocus.patch"
+  "$_nura_raw/libcamera-patches/0006-ipa-softisp-af-Shorten-the-scan.patch"
+  "$_nura_raw/libcamera-patches/0007-software_isp-Make-the-sharpness-measure-robust-again.patch"
+  "$_nura_raw/libcamera-patches/0009-software_isp-Calculate-the-statistics-for-every-seco.patch"
+  "$_nura_raw/libcamera-patches/0010-ipa-softisp-af-Climb-from-the-current-lens-position.patch"
+  "$_nura_raw/libcamera-patches/0012-ipa-libipa-awb-Add-an-optional-minGain-tuning-value.patch"
+)
+sha256sums=(
+  a12cb93dfa08d9f9d598f06b9efc408cc86a909ff00db634b670254438f2e654
+  3b7fe5b578426095ab725943c124d713c88cdd5ea5ce39e073fc8cda48f6d020
+  e6a0ea0e71a7736a2537867bf0ddac03089a028a4d047b9182bccd59464625ed
+  2a73a71984162cc688a41fb6897a90cdd5837cc2afce6a492619ab6433d35bd7
+  f6c9851dbd817e5561abc0dd4f35408fbf2913991838b8542fc17173b6ae841f
+  c5482c259de62ca4e456850f9f28c1cf3c35306e11d34d9991b00a433bea0ea4
+  b843c2a71e48443afc4508c7c8f7e6e97e97774df5549f4113a01fe7694501e1
+  794948d69f74f8716d5abc08505e4ca642d174608826fd841d61168a1af33df7
+  2060ffd6dcc7639376345698bfd185d4de7eba78a4289a5d3870e08fee26fa3c
+  8c8e00c5f2acca189f9e841f0d401df324709c471f60accf9d272dc2b9b9e4da
+  6fd8411c7b16c0856cb0a722c93d5a3bf41e1f038022473dbe3dbb22f2463a36
+)
+_srcname="libcamera-$_commit"
+
+prepare() {
+  cd "$srcdir/$_srcname" || return
+  # 0008 and 0011 require quad-Bayer CFA support. The phase-detection
+  # series (0013–0016) requires the grey-reference changes from 0011.
+  patch -Np1 -i "$srcdir/0001-libcamera-camera_sensor-Add-Samsung-S5K3M5-sensor-pr.patch"
+  patch -Np1 -i "$srcdir/0002-libcamera-camera_sensor-Add-IMX586-IMX689-and-GC5035.patch"
+  patch -Np1 -i "$srcdir/0003-libcamera-software_isp-Add-a-sharpness-measure-to-th.patch"
+  patch -Np1 -i "$srcdir/0004-libcamera-simple-Pass-focus-lens-controls-to-and-fro.patch"
+  patch -Np1 -i "$srcdir/0005-ipa-softisp-Add-contrast-detection-autofocus.patch"
+  patch -Np1 -i "$srcdir/0006-ipa-softisp-af-Shorten-the-scan.patch"
+  patch -Np1 -i "$srcdir/0007-software_isp-Make-the-sharpness-measure-robust-again.patch"
+  patch -Np1 -i "$srcdir/0009-software_isp-Calculate-the-statistics-for-every-seco.patch"
+  patch -Np1 -i "$srcdir/0010-ipa-softisp-af-Climb-from-the-current-lens-position.patch"
+  patch -Np1 -i "$srcdir/0012-ipa-libipa-awb-Add-an-optional-minGain-tuning-value.patch"
+}
+
+build() {
+  meson setup output "$srcdir/$_srcname" --prefix=/usr --buildtype=release \
+    -Dauto_features=disabled -Dpipelines=simple -Dipas=softisp \
+    -Dudev=enabled -Dsoftisp-gpu=enabled
+  meson compile -C output
+}
+
+package() {
+  DESTDIR="$pkgdir" meson install --no-rebuild -C output
+  install -Dm644 "$srcdir/$_srcname"/LICENSES/{LGPL-2.1-or-later,BSD-2-Clause,CC0-1.0}.txt \
+    -t "$pkgdir/usr/share/licenses/$pkgname"
+}

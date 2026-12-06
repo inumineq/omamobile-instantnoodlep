@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: MIT
+# shellcheck shell=bash
+# shellcheck disable=SC2034,SC2154 # makepkg consumes metadata and supplies pkgdir/srcdir.
+#
+# DRAFT (swarm task V8, sw-nura-userspace, 2026-12-05) — not built into any
+# image. usb-signaller v0.4.3 with the Nura patch that keeps the host role the
+# Type-C controller picked (a powered hub/monitor must not be disconnected at
+# boot). Lands only if this rootfs runs usb-signaller as its single USB-role
+# daemon — never two services writing the role
+# (docs/research/nura-userspace-packaging.md). Not in Arch's official repos.
+pkgname=usb-signaller
+pkgver=0.4.3
+pkgrel=1
+pkgdesc="Switch between different USB gadgets, keeping the controller-picked host role (draft)"
+arch=(aarch64)
+url="https://codeberg.org/DylanVanAssche/usb-signaller"
+license=(GPL-3.0-or-later) # pmaports 0080 APKBUILD
+depends=(dbus udev)
+makedepends=(cargo rust)
+
+_commit=b37cdbdde50df02d7b551e9caba4ff15b12bad1d # codeberg tag v0.4.3
+_nura=498f76983128d04bda7afde4b0954e427883ed0f     # darknagel/oneplus-instantnoodlep-nura-unofficial
+_nura_raw="https://raw.githubusercontent.com/darknagel/oneplus-instantnoodlep-nura-unofficial/$_nura"
+
+source=(
+  "https://codeberg.org/DylanVanAssche/usb-signaller/archive/$_commit.tar.gz"
+  "$_nura_raw/usb-signaller-patches/0001-main-keep-the-host-role-picked-by-the-Type-C-port-co.patch"
+)
+sha256sums=(
+  225c9615fad757f9d1938199d5ba99aec340442aa8df91903596d19451c1249d
+  5f72d3b0799268726c3f252bc3a62f07d5ed7279c9bce84022c2314b9ac3294b
+)
+# Codeberg/Forgejo archives extract to "<repo>/" (no commit suffix).
+_srcname="usb-signaller"
+
+prepare() {
+  cd "$srcdir/$_srcname" || return
+  patch -Np1 -i "$srcdir/0001-main-keep-the-host-role-picked-by-the-Type-C-port-co.patch"
+}
+
+build() {
+  cd "$srcdir/$_srcname" || return
+  # TODO(land): vendor the Cargo dependencies for offline build chroots.
+  cargo fetch --locked
+  cargo build --release --frozen
+}
+
+check() {
+  cd "$srcdir/$_srcname" || return
+  cargo test --frozen
+}
+
+package() {
+  cd "$srcdir/$_srcname" || return
+  install -Dm755 target/release/usb-signaller "$pkgdir/usr/bin/usb-signaller"
+  install -Dm644 usb-signaller.service -t "$pkgdir/usr/lib/systemd/system"
+  local f
+  for f in distro/systemd/*.service; do
+    install -Dm644 "$f" "$pkgdir/usr/lib/systemd/system/$(basename "$f")"
+  done
+  for f in distro/scripts/*.sh; do
+    install -Dm755 "$f" "$pkgdir/usr/bin/$(basename "$f" .sh)"
+  done
+  install -Dm644 com.meego.usb_moded.conf -t "$pkgdir/usr/share/dbus-1/system.d"
+}

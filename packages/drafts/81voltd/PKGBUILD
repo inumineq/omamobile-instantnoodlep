@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: MIT
+# shellcheck shell=bash
+# shellcheck disable=SC2034,SC2154 # makepkg consumes metadata and supplies pkgdir/srcdir.
+#
+# DRAFT (swarm task V8, sw-nura-userspace, 2026-12-05) — not built into any
+# image. 81voltd (IMS/VoLTE data service daemon) v1.2.0 with the three
+# instantnoodlep patches that are carried inside Nura's pmaports patches:
+# accept QRTR modems on any node, retry when the bearer cannot be created,
+# wait for registration before repeating a cancelled connection
+# (docs/research/nura-userspace-packaging.md). Not in Arch's official repos.
+pkgname=81voltd
+pkgver=1.2.0
+pkgrel=1
+pkgdesc="Server-side implementation of IMS Data service on QMI/QRTR, instantnoodlep QRTR patches (draft)"
+arch=(aarch64)
+url="https://gitlab.nura.eco/modem/81voltd"
+license=(GPL-2.0-or-later) # pmaports 0069 APKBUILD
+depends=(libqmi modemmanager qrtr qmi-utils) # qrtr: not in Arch repos, needs its own package
+makedepends=(meson libqmi modemmanager qrtr)
+
+_commit=7c0cd9442d71b55260c9917c89ebc4bd20e283a8 # gitlab.nura.eco/modem/81voltd tag v1.2.0
+_nura=498f76983128d04bda7afde4b0954e427883ed0f    # darknagel/oneplus-instantnoodlep-nura-unofficial
+_nura_raw="https://raw.githubusercontent.com/darknagel/oneplus-instantnoodlep-nura-unofficial/$_nura"
+
+source=(
+  "https://gitlab.nura.eco/modem/81voltd/-/archive/$_commit/81voltd-$_commit.tar.gz"
+  "$_nura_raw/pmaports-patches/0069-temp-81voltd-accept-the-QRTR-modem-on-any-node.patch"
+  "$_nura_raw/pmaports-patches/0087-temp-81voltd-try-again-when-the-bearer-cannot-be-cre.patch"
+  "$_nura_raw/pmaports-patches/0089-temp-81voltd-wait-for-the-modem-to-be-registered-rep.patch"
+)
+sha256sums=(
+  92ef3eb48a98e5ad06bb36af992d35c5981c70e820b3298c41710fe3e061cc74
+  8244d18bd9f8919b37aeec22a2f2622d3c82ecedb00a8e5d13c66205f3ad37fd
+  b7801ee99926ae2c17e64f7aa5a6c1ec3696cc0bfa44aabfb2bd6c1e3025b414
+  0261a80e156e2895d5ae88ec184ed9a7147c1d8a222ef30867c3465ea4b5e341
+)
+_srcname="81voltd-$_commit"
+
+# extract_inner <pmaports-patch-in-srcdir> <inner "b/" path suffix> <out file>
+extract_inner() {
+  # The inner file is added by the outer patch, so its lines carry a leading
+  # "+" and the outer header (up to the first "@@") must be skipped.
+  awk -v suffix="$2" -v out="$3" '
+    /^diff --git / { keep = index($0, " b/" suffix) > 0; seen = 0; next }
+    keep && !seen { if ($0 ~ /^@@/) seen = 1; next }
+    keep { sub(/^\+/, ""); print > out }
+  ' "$1"
+}
+
+prepare() {
+  cd "$srcdir/$_srcname" || return
+  extract_inner "$srcdir/0069-temp-81voltd-accept-the-QRTR-modem-on-any-node.patch" \
+    "temp/81voltd/0001-qvd-modem-accept-QRTR-ports-of-any-node.patch" "$srcdir/0001-qvd-modem-accept-QRTR-ports-of-any-node.patch"
+  extract_inner "$srcdir/0087-temp-81voltd-try-again-when-the-bearer-cannot-be-cre.patch" \
+    "temp/81voltd/0002-qvd-modem-try-again-when-the-bearer-cannot-be-created.patch" "$srcdir/0002-qvd-modem-try-again-when-the-bearer-cannot-be-created.patch"
+  extract_inner "$srcdir/0089-temp-81voltd-wait-for-the-modem-to-be-registered-rep.patch" \
+    "temp/81voltd/0003-Wait-for-the-modem-to-be-registered-repeat-a-cancelled.patch" "$srcdir/0003-Wait-for-the-modem-to-be-registered-repeat-a-cancelled.patch"
+  patch -Np1 -i "$srcdir/0001-qvd-modem-accept-QRTR-ports-of-any-node.patch"
+  patch -Np1 -i "$srcdir/0002-qvd-modem-try-again-when-the-bearer-cannot-be-created.patch"
+  patch -Np1 -i "$srcdir/0003-Wait-for-the-modem-to-be-registered-repeat-a-cancelled.patch"
+}
+
+build() {
+  meson setup output "$srcdir/$_srcname" --prefix=/usr --sysconfdir=/etc --buildtype=release
+  meson compile -C output
+}
+
+check() {
+  meson test --print-errorlogs -C output
+}
+
+package() {
+  DESTDIR="$pkgdir" meson install --no-rebuild -C output
+  rm -- "$pkgdir/etc/init.d/81voltd"
+  rmdir -- "$pkgdir/etc/init.d"
+}

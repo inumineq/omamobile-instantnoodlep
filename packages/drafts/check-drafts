@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+if ! command -v makepkg >/dev/null 2>&1; then
+  printf 'SKIP - makepkg is not installed\n'
+  exit 0
+fi
+
+if [[ $# != 1 || ( $1 != --download && ! -d $1 ) ]]; then
+  printf 'Usage: %s SOURCE_CACHE_DIRECTORY|--download\n' "${0##*/}" >&2
+  exit 2
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+if [[ $1 == --download ]]; then
+  cache="$work/cache"
+  mkdir -- "$cache"
+else
+  cache=$(cd -- "$1" && pwd -P)
+fi
+drafts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+shopt -s nullglob
+recipes=("$drafts"/*/PKGBUILD)
+if (( ${#recipes[@]} == 0 )); then
+  printf 'No draft PKGBUILDs found in %s\n' "$drafts" >&2
+  exit 1
+fi
+
+for recipe in "${recipes[@]}"; do
+  directory=${recipe%/*}
+  name=${directory##*/}
+  metadata=$(cd -- "$directory" && makepkg --printsrcinfo)
+  sources=()
+  hashes=()
+  while IFS= read -r line; do
+    case "${line%% = *}" in
+      $'\tsource') sources+=("${line#* = }") ;;
+      $'\tsha256sums') hashes+=("${line#* = }") ;;
+      $'\tsource_'*|$'\tsha256sums_'*)
+        printf '%s: expected unqualified source and sha256sums arrays\n' "$name" >&2
+        exit 1
+        ;;
+    esac
+  done <<< "$metadata"
+
+  if (( ${#sources[@]} == 0 || ${#sources[@]} != ${#hashes[@]} )); then
+    printf '%s: source and sha256sums counts must match\n' "$name" >&2
+    exit 1
+  fi
+
+  filenames=()
+  for source in "${sources[@]}"; do
+    filename=${source%%::*}
+    filename=${filename##*/}
+    filenames+=("$filename")
+    if [[ $1 != --download && ! -f $cache/$filename ]]; then
+      printf '%s: missing cached source %s\n' "$name" "$filename" >&2
+      exit 1
+    fi
+  done
+
+  if ! (cd -- "$directory" && SRCDEST="$cache" BUILDDIR="$work/build" makepkg -o -A -d) > "$work/prepare.log" 2>&1; then
+    cat "$work/prepare.log" >&2
+    exit 1
+  fi
+
+  patches=0
+  for index in "${!sources[@]}"; do
+    location=${sources[index]#*::}
+    filename=${filenames[index]}
+    if [[ $filename != *.patch && $filename != *.diff && $location != *.patch && $location != *.diff ]]; then
+      continue
+    fi
+    if [[ ! ${hashes[index]} =~ ^[0-9a-f]{64}$ || ! -f $cache/$filename ]]; then
+      printf '%s: missing SHA-256 or cached file for %s\n' "$name" "$filename" >&2
+      exit 1
+    fi
+    actual=$(sha256sum < "$cache/$filename")
+    if [[ ${actual%% *} != "${hashes[index]}" ]]; then
+      printf '%s: SHA-256 mismatch for %s\n' "$name" "$filename" >&2
+      exit 1
+    fi
+    patches=$((patches + 1))
+  done
+  printf '%s: makepkg metadata and prepare OK, %d patch checksums OK\n' "$name" "$patches"
+done

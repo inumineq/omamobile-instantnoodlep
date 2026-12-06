@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: MIT
+# shellcheck shell=bash
+# shellcheck disable=SC2034,SC2154 # makepkg consumes metadata and supplies pkgdir/srcdir.
+#
+# DRAFT (swarm task V8, sw-nura-userspace, 2026-12-05) — not built into any
+# image. wrobelda's qsee-supplicant with the RPMB (0x2000, UFS) and GPFS
+# shared-buffer patches, carried inside Nura's pmaports patch 0092. Runs the
+# QSEECOM trusted applications of the fingerprint chain; needs the kernel
+# QSEECOM driver (kernel patches 0174-0202, a different wave) and an RPMB
+# security review before it lands. The reverse-engineered tools in Nura's
+# fingerprint/tools/ are NOT an input to this package
+# (docs/research/nura-userspace-packaging.md).
+pkgname=qsee-supplicant
+pkgver=0.1.1_git20261116
+pkgrel=1
+pkgdesc="Userspace services for Qualcomm QSEECOM trusted applications, with RPMB listener (draft)"
+arch=(aarch64)
+url="https://github.com/wrobelda/qsee-supplicant"
+license=('BSD-2-Clause AND BSD-3-Clause-Clear') # pmaports 0092 APKBUILD
+makedepends=(linux-headers make)
+
+_commit=36e06680cf7f690fccbdcd07abc2a64c4bb061d8 # wrobelda/qsee-supplicant
+_nura=498f76983128d04bda7afde4b0954e427883ed0f # darknagel/oneplus-instantnoodlep-nura-unofficial
+_nura_raw="https://raw.githubusercontent.com/darknagel/oneplus-instantnoodlep-nura-unofficial/$_nura"
+
+source=(
+  "https://github.com/wrobelda/qsee-supplicant/archive/$_commit.tar.gz"
+  "$_nura_raw/pmaports-patches/0092-temp-qsee-supplicant-new-package-with-an-RPMB-listen.patch"
+)
+sha256sums=(
+  a94eb2024d3431a7eeba63d2766ea0ad1984b6314e0c8b084ab0bb0cbaf03e08
+  cc69caef30dea3f76dd2f6609f2e0fd48119841f91ab0a0c3e2accbb6be0c9a5
+)
+_srcname="qsee-supplicant-$_commit"
+
+# extract_inner <pmaports-patch-in-srcdir> <inner "b/" path suffix> <out file>
+extract_inner() {
+  # The inner file is added by the outer patch, so its lines carry a leading
+  # "+" and the outer header (up to the first "@@") must be skipped.
+  awk -v suffix="$2" -v out="$3" '
+    /^diff --git / { keep = index($0, " b/" suffix) > 0; seen = 0; next }
+    keep && !seen { if ($0 ~ /^@@/) seen = 1; next }
+    keep { sub(/^\+/, ""); print > out }
+  ' "$1"
+}
+
+prepare() {
+  cd "$srcdir/$_srcname" || return
+  extract_inner "$srcdir/0092-temp-qsee-supplicant-new-package-with-an-RPMB-listen.patch" \
+    "temp/qsee-supplicant/0001-gpfs-accept-requests-up-to-the-shared-buffer-size.patch" "$srcdir/0001-gpfs-accept-requests-up-to-the-shared-buffer-size.patch"
+  extract_inner "$srcdir/0092-temp-qsee-supplicant-new-package-with-an-RPMB-listen.patch" \
+    "temp/qsee-supplicant/0002-rpmb-add-the-RPMB-listener-service-0x2000-for-UFS.patch" "$srcdir/0002-rpmb-add-the-RPMB-listener-service-0x2000-for-UFS.patch"
+  patch -Np1 -i "$srcdir/0001-gpfs-accept-requests-up-to-the-shared-buffer-size.patch"
+  patch -Np1 -i "$srcdir/0002-rpmb-add-the-RPMB-listener-service-0x2000-for-UFS.patch"
+}
+
+build() {
+  make -C "$srcdir/$_srcname"
+}
+
+check() {
+  make -C "$srcdir/$_srcname" check
+}
+
+package() {
+  make -C "$srcdir/$_srcname" DESTDIR="$pkgdir" install-bin install-systemd install-doc
+  install -Dm644 "$srcdir/$_srcname/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$srcdir/$_srcname/LICENSES/BSD-3-Clause-Clear.txt" \
+    "$pkgdir/usr/share/licenses/$pkgname/BSD-3-Clause-Clear.txt"
+}
