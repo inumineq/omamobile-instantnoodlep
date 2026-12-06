@@ -55,8 +55,9 @@ of it from `origin/main` plus the pushed branches.
 - [V] `~/android/build/k3-req23/boot-typec-noclk.img` (`fa1a2d09…`) is the
   daily kernel, dtb and ramdisk with only `clk_ignore_unused` dropped from
   the cmdline; it booted fully in RAM on 2026-11-29 (USB, display, Wi-Fi,
-  haptics) and ran 20 h stable. Dropping the flag from daily is a planned
-  cmdline-only change (power program).
+  haptics) and ran 20 h stable. `boot_b` still has the flag. `device.conf`
+  no longer has it; the flash that makes the phone match is gated by
+  `PM-PLAN.md` section 6 (G1 suspend and idle current, G2 flash, G3 soak).
 - [V] Fastboot boots freeze in the bootloader ("fastboot with glitch", no
   kernel text) when the cable is in during the reboot; the kernel never
   started, so those freezes say nothing about the image under test.
