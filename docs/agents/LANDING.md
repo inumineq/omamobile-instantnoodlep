@@ -14,7 +14,9 @@
    the full SHA of the pushed PR branch, including its review commit. Run
    `scripts/land --dry-run --title "$title" --expected-head "$sha" "$pr"`, then
    repeat without `--dry-run`. [V] If GitHub still serves an older PR head,
-   the command reports both SHAs and asks you to retry. If you omit
+   the command reports both SHAs and asks you to retry. The `--title` value
+   must be a nonempty single line not starting with `-`, and `--expected-head`
+   must be a 40- or 64-hex SHA not starting with `-`. If you omit
    `--title`, it reads the title with `gh pr view`. See [scripts/land](../../scripts/land).
 4. Inspect the local squash commit and publish `main`. [V] The squash has a
    different SHA and does not include the PR branch's commits. Close the PR
