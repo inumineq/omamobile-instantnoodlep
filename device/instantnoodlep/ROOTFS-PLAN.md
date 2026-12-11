@@ -278,15 +278,25 @@ tools/instantnoodlep-drift --ref origin/main \
 
 ### I1. Install the built rootfs (one fastboot session; OWNER GO per write)
 
-Laptop first (no phone write):
+Laptop first (no phone write). The `.sha256` beside the archive covers the
+`.img.zst`, not the decompressed image [V: §3 build output `.img.zst` +
+`.sha256` + `.MANIFEST`, U/tools/build-rootfs header], and the placeholder
+fill below modifies the image — so verify the `.zst` first, decompress,
+fill, then record a new sha256 of the final filled image and check against
+that, never against the `.zst`'s `.sha256`:
 
 ```sh
+# 1. Verify the .zst against its own .sha256 BEFORE decompressing
+sha256sum -c out/instantnoodlep/omamobile-rootfs-instantnoodlep-<ver>-aarch64.img.zst.sha256
 zstd -dc out/instantnoodlep/omamobile-rootfs-instantnoodlep-<ver>-aarch64.img.zst \
   > /tmp/rootfs.img
-sha256sum -c out/instantnoodlep/omamobile-rootfs-instantnoodlep-<ver>-aarch64.img.zst.sha256
-# Fill the firstboot placeholder from tools/instantnoodlep-firstboot output
-# (password only as sha512-crypt hash; no secret in any image) — U/RELEASES.md
-# §6.1 `rootfs/placeholders fill` [V]
+# 2. Fill the firstboot placeholder from tools/instantnoodlep-firstboot output
+#    (password only as sha512-crypt hash; no secret in any image) — U/RELEASES.md
+#    §6.1 `rootfs/placeholders fill` [V]. This changes the image, so the .zst's
+#    .sha256 no longer applies to /tmp/rootfs.img.
+# 3. Record a NEW sha256 of the final filled image — private capture,
+#    gitignored, never in git [V: .gitignore `captures/`; AGENTS.md rule 4]:
+sha256sum /tmp/rootfs.img > captures/2026-12-XX/rootfs-filled.sha256
 ```
 
 Fastboot session:
@@ -295,18 +305,26 @@ Fastboot session:
 fastboot devices                          # agent, read
 fastboot getvar current-slot              # agent, read — Expect: b
 fastboot getvar slot-successful:b         # agent, read — Expect: yes (B5 set)
-sha256sum /tmp/rootfs.img                 # agent, read — must equal the .sha256
+fastboot getvar all > captures/2026-12-XX/getvar-all.before
+                                          # agent, read — the 'before' snapshot,
+                                          # private, gitignored, never in git
+sha256sum -c captures/2026-12-XX/rootfs-filled.sha256
+                                          # agent, read — the filled image,
+                                          # not the .zst's .sha256
 fastboot flash userdata /tmp/rootfs.img   # OWNER GO 1 — ERASES userdata
-fastboot getvar all                       # agent, read back
+fastboot getvar all > captures/2026-12-XX/getvar-all.after
+                                          # agent, read back
+diff captures/2026-12-XX/getvar-all.before captures/2026-12-XX/getvar-all.after
+                                          # agent, read — Expect: no differences
 fastboot reboot                           # agent
 ```
 
 - Expect: `flash` OKAY (ABL writes userdata in a background thread; the next
   command waits for it [V: NOTES 2026-11-16 M2 T3, Q/FastbootCmds
-  SparseImgFlashThread]); `getvar all` unchanged apart from nothing — no slot
-  flags change on a `userdata` flash [I: verify in the read-back].
-- Stop: any FAILED; any `getvar` value that differs from before the flash
-  except none expected; do not reboot, owner decides.
+  SparseImgFlashThread]); the before/after `diff` is empty — no `getvar`
+  value changes on a `userdata` flash [I: verify in the read-back].
+- Stop: any FAILED; any `sha256sum -c` mismatch; any line in the
+  before/after `diff` — do not reboot, owner decides.
 - Rollback: reflash the saved personalized `userdata.simg`
   (`~/android/build/m2/userdata.simg`) — **OWNER GO 2**, because it is the
   same kind of wipe — then `fastboot reboot`. Never let the phone boot slot
@@ -355,14 +373,76 @@ pacman -Q | wc -l        # compare with the image MANIFEST
 
 ### I5. Only if `boot_b` itself changes (separate gate — not part of this install)
 
-`fastboot flash boot_b <img>` (OWNER GO) clears `slot-successful:b`
-[V: NOTES 2026-11-17 B2], so afterwards rerun the B5 mark per
-BRINGUP-M1b-PLAN §5 with `tools/instantnoodlep-slot-b-mark` [V: its `--help`:
-builds the four GPT sectors, never touches the phone]. Never flash
-`dtbo_b`: stock `dtbo_b` stays (byte-identical to the OTA [V: NOTES
-2026-11-17 night, later still]; the neutral dtbo was rejected by ABL twice
-[V: NOTES 2026-11-17 day; DTBO-PLAN §6]). Never `--set-active` here — slot B
-is already active [V: state.md].
+Two steps, each with its own **OWNER GO** for that step only.
+
+**I5a. Flash the new `boot_b`.** The image is the boot image packed from the
+§3 kernel build at the exact path
+`~/android/build/<kernel-release>/boot-<kernel-release>.img`, with its
+sha256 in that directory's `SHA256SUMS` [V: the convention every
+`boot-*.img` here follows — state.md's
+`~/android/build/k3-daily2-qce-gmu-typec/boot-daily2-qce-gmu-typec.img`
+(sha256 `ce752094…`) and DAILY-K3-PLAN §6's `boot-daily.SHA256SUMS`; the
+release string is the pinned one from §3, written out in full at run time —
+no `<img>` placeholder]. Agent, reads only, before the go:
+
+```sh
+sha256sum -c ~/android/build/<kernel-release>/SHA256SUMS  # Stop on any mismatch
+fastboot getvar current-slot        # Expect: b
+fastboot getvar slot-successful:b   # Expect: yes (B5 set)
+fastboot getvar slot-unbootable:b   # Expect: no
+fastboot getvar slot-retry-count:b   # recorded
+```
+
+**OWNER GO for I5a only:**
+`fastboot flash boot_b ~/android/build/<kernel-release>/boot-<kernel-release>.img`
+
+Agent, reads only, after:
+
+```sh
+fastboot getvar current-slot        # Expect: b
+fastboot getvar slot-successful:b   # Expect: no — the flash clears the B5 mark
+fastboot getvar slot-unbootable:b   # Expect: no
+fastboot getvar slot-retry-count:b   # Expect: 7
+```
+
+- Expect: `Sending 'boot_b'` … `OKAY`, `Writing 'boot_b'` … `OKAY`
+  [V: DAILY-K3-RUNBOOK F2] plus the four getvars above — a `boot_b` flash
+  clears `slot-successful:b` and resets the retry count to 7
+  [V: NOTES 2026-11-17 B2; BRINGUP-M1b-PLAN §2; DAILY-K3-RUNBOOK Part F].
+- Stop: any `FAILED`; `current-slot` not `b`; `slot-unbootable:b: yes`; any
+  slot-A value changed — do not reboot, owner decides.
+- Rollback: **OWNER GO** (same kind of write, so its own go): verify the
+  rollback image's sha256 against the value recorded in state.md
+  (`c431ddb9…`), then
+  `fastboot flash boot_b ~/android/build/k3-daily2-qce-gmu/boot-daily2-qce-gmu.img`
+  [V: state.md "The phone right now"; G0 above], then the four getvars again,
+  then I5b.
+
+**I5b. Rerun the B5 success mark.** Separate following step, **OWNER GO for
+I5b only**: exactly BRINGUP-M1b-PLAN §7 B5 steps 1-3 with
+`tools/instantnoodlep-slot-b-mark` [V: its header — builds the four GPT
+sectors, never touches the phone], into a fresh
+`~/android/build/b5-<date>-rootfs/` built from fresh reads of `sde` LBA 0-7
+and 655352-655359 (never reuse an older B5 set [V: DAILY-K3-RUNBOOK
+Part F]).
+
+- Expect: the tool changes exactly LBAs 1, 3, 655356, 655359 (bit 54 of
+  entry 34) and refuses anything else; each read-back sha256 equals the
+  manifest; after the reboot `slot-successful:b: yes`, `slot-unbootable:b:
+  no`, `current-slot: b`, slot A unchanged
+  [V: BRINGUP-M1b-PLAN §7 B5; `tools/instantnoodlep-slot-b-mark` header].
+- Stop: the tool refuses, or any read-back mismatch — then the B5 rollback:
+  write the four `orig/` sectors back the same way and read them back before
+  any reboot [V: BRINGUP-M1b-PLAN §7 B5].
+- Rollback: the B5 rollback above, or I5a's rollback image reflashed
+  (owner go) followed by I5b again. Never let the retry count reach 0: at 0
+  ABL falls back to slot A, and one stock boot reformats an ext4 `userdata`
+  to f2fs [V: DAILY-K3-RUNBOOK Part F; NOTES 2026-11-16 night, M2 T4].
+
+Never flash `dtbo_b`: stock `dtbo_b` stays (byte-identical to the OTA
+[V: NOTES 2026-11-17 night, later still]; the neutral dtbo was rejected by
+ABL twice [V: NOTES 2026-11-17 day; DTBO-PLAN §6]). Never `--set-active`
+here — slot B is already active [V: state.md].
 
 ## 6. Open [I]s and what resolves each
 
