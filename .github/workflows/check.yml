@@ -40,7 +40,7 @@ jobs:
               cp -a /checkout /tmp/repo
               chown -R checker:checker /tmp/repo
               cd /tmp/repo
-              runuser -u checker -- scripts/check-all --no-skip "$@"
+              runuser -u checker -- env NURA_DRAFT_SRCDEST=--download scripts/check-all --no-skip "$@"
             ' bash \
             --allow-skip 'tests/instantnoodlep-cryptroot-qemu: missing host tools: qemu-system-x86_64, busybox' \
             --allow-skip 'tests/instantnoodlep-touch-unlock-qemu: qemu-system-x86_64 is not installed' \
