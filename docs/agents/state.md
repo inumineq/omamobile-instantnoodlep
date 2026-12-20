@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # State: where the port stands now
 
-Last updated: 2026-12-02, claude on omabook: "The phone right now" rewritten for the daily2 typec kernel on `boot_b`; the rest of this page is from 2026-11-18 and partly stale.
+Last updated: 2026-12-20, claude on omabook: package 0.0.10, battery and camera-ladder lines; 2026-12-02: "The phone right now" rewritten for the daily2 typec kernel on `boot_b`; the rest of this page is from 2026-11-18 and partly stale.
 
 The one page an agent reads first. Keep it short and current: it is
 overwritten, not appended to. History goes to `device/instantnoodlep/NOTES.md`
