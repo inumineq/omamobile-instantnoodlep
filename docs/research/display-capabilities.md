@@ -349,17 +349,19 @@ They assume the daily kernel is booted, Hyprland is running, and `modetest`
 is available (`pacman -S libdrm`, package `libdrm`). `drm_info` is an
 alternative to `modetest` for C2. Commands commented "on the phone" run in
 the USB SSH shell on the phone, inside the Hyprland session; commands
-commented "host" (`fastboot`, `adb`) run on the host — `adb shell` from the
+commented "host" (`fastboot`, `ssh`) run on the host — `adb shell` from the
 SSH shell would not work. Before the first `hyprctl` command from the SSH
 shell, confirm it reaches the running instance and not a stale socket:
 `hyprctl monitors -j | jq -r '.[].name'` must list `DSI-1`; if it errors, the
-shell lacks the session environment — set it with two separate export lines,
-in this order (the second reads `$XDG_RUNTIME_DIR`, so a single combined
-export would expand it before it is assigned):
+shell lacks the session environment. The SSH shell is root, so `$(id -u)`
+would give `/run/user/0`; take the uid of the running Hyprland process
+instead. Set it with separate export lines, in this order (each later line
+reads the earlier variable, so a single combined export would expand it
+before it is assigned):
 
 ```sh
-export XDG_RUNTIME_DIR=/run/user/$(id -u)
-export HYPRLAND_INSTANCE_SIGNATURE=$(ls "$XDG_RUNTIME_DIR"/hypr | head -n1)
+export XDG_RUNTIME_DIR=/run/user/$(stat -c %u /proc/$(pgrep -x Hyprland | head -n1))
+export HYPRLAND_INSTANCE_SIGNATURE=$(hyprctl instances -j | jq -r '.[-1].instance')
 ```
 
 Then retry.
@@ -480,7 +482,7 @@ ENC=$(awk -F'\t' '$4 ~ /^DSI-1/ {print $2; exit}' /tmp/lut-before-full.txt)
 CRTC=$(awk -F'\t' -v e="$ENC" '/^Encoders:/{s=1;next} /^[A-Z]/{s=0} s && $1==e {print $2; exit}' /tmp/lut-before-full.txt)
 crtcsec() { awk -v c="$1" 'BEGIN{FS="\t"} /^CRTCs:/{s=1;next} /^[A-Z]/{if(p)exit; s=0} s && !p && $1==c {p=1} p && /^[0-9]+\t[0-9]+\t\(/ && $1!=c {exit} p {print}' "$2"; }
 gammalut() { crtcsec "$CRTC" "$1" | awk '/GAMMA_LUT:/{p=1} p && /^[ \t]+[0-9]+\t/ && !/GAMMA_LUT:/{exit} p {print}'; }
-gammalut /tmp/lut-before-full.txt > /tmp/lut-before.txt   # just the DSI-1 CRTC's GAMMA_LUT (value 0 if unset)
+gammalut /tmp/lut-before-full.txt > /tmp/lut-before.txt   # just the DSI-1 CRTC's GAMMA_LUT (an empty `value:` line if unset)
 <gamma-control client> &                   # set a non-identity ramp on DSI-1
 sleep 2
 modetest -M msm -c -e -p > /tmp/lut-set-full.txt
