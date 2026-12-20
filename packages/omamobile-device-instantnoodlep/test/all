@@ -92,6 +92,10 @@ if grep -R -n -E 'GDK_SCALE|QT_SCALE_FACTOR' "$stage/usr/lib/environment.d" "$st
   exit 1
 fi
 test -f "$stage/usr/lib/udev/rules.d/80-omamobile-bt-public-addr.rules"
+# Each Bluetooth connection adds an hciN:M device (DEVTYPE link) that also
+# matches hci[0-9]*; only the controller (DEVTYPE host) may want the unit.
+grep -q '^ACTION=="add", SUBSYSTEM=="bluetooth", KERNEL=="hci\[0-9\]\*", ENV{DEVTYPE}=="host", DRIVERS=="hci_uart_qca", .*omamobile-bt-public-addr@%k\.service"$' \
+  "$stage/usr/lib/udev/rules.d/80-omamobile-bt-public-addr.rules"
 # Omarchy's omarchy-wifi-powersave.conf turns power save off. Ours must sort
 # after it in the same directory and turn it on for Wi-Fi devices only.
 nm_conf=$stage/etc/NetworkManager/conf.d/zz-omamobile-instantnoodlep-wifi-powersave.conf
