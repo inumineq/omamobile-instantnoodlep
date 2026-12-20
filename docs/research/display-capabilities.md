@@ -353,9 +353,16 @@ commented "host" (`fastboot`, `adb`) run on the host — `adb shell` from the
 SSH shell would not work. Before the first `hyprctl` command from the SSH
 shell, confirm it reaches the running instance and not a stale socket:
 `hyprctl monitors -j | jq -r '.[].name'` must list `DSI-1`; if it errors, the
-shell lacks the session environment — `export XDG_RUNTIME_DIR=/run/user/$(id
--u) HYPRLAND_INSTANCE_SIGNATURE=$(ls "$XDG_RUNTIME_DIR"/hypr | head -n1)` and
-retry.
+shell lacks the session environment — set it with two separate export lines,
+in this order (the second reads `$XDG_RUNTIME_DIR`, so a single combined
+export would expand it before it is assigned):
+
+```sh
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+export HYPRLAND_INSTANCE_SIGNATURE=$(ls "$XDG_RUNTIME_DIR"/hypr | head -n1)
+```
+
+Then retry.
 
 C1 — the connector and its single mode.
 
@@ -465,15 +472,25 @@ blob id 0 for an empty LUT [V: `AQ/` Atomic.cpp:491-496,523-524].
 ```sh
 # on the phone, in the USB SSH shell, inside the Hyprland session, with a
 # verified wlr-gamma-control-unstable-v1 client installed (not wlr-randr):
-modetest -M msm -p > /tmp/lut-before.txt   # complete CRTC sections; note the GAMMA_LUT values (0 if unset)
+# find the CRTC that drives DSI-1 first (map the pipeline as in C2), then
+# diff only that CRTC's GAMMA_LUT property — a whole `modetest -p` dump
+# changes on every repaint (the plane FB ids), so it must not be diffed:
+modetest -M msm -c -e -p > /tmp/lut-before-full.txt   # complete sections, to map the pipeline
+ENC=$(awk -F'\t' '$4 ~ /^DSI-1/ {print $2; exit}' /tmp/lut-before-full.txt)
+CRTC=$(awk -F'\t' -v e="$ENC" '/^Encoders:/{s=1;next} /^[A-Z]/{s=0} s && $1==e {print $2; exit}' /tmp/lut-before-full.txt)
+crtcsec() { awk -v c="$1" 'BEGIN{FS="\t"} /^CRTCs:/{s=1;next} /^[A-Z]/{if(p)exit; s=0} s && !p && $1==c {p=1} p && /^[0-9]+\t[0-9]+\t\(/ && $1!=c {exit} p {print}' "$2"; }
+gammalut() { crtcsec "$CRTC" "$1" | awk '/GAMMA_LUT:/{p=1} p && /^[ \t]+[0-9]+\t/ && !/GAMMA_LUT:/{exit} p {print}'; }
+gammalut /tmp/lut-before-full.txt > /tmp/lut-before.txt   # just the DSI-1 CRTC's GAMMA_LUT (value 0 if unset)
 <gamma-control client> &                   # set a non-identity ramp on DSI-1
 sleep 2
-modetest -M msm -p > /tmp/lut-set.txt
-diff /tmp/lut-before.txt /tmp/lut-set.txt # the DSI-1 CRTC's GAMMA_LUT value: now a ramp blob
+modetest -M msm -c -e -p > /tmp/lut-set-full.txt
+gammalut /tmp/lut-set-full.txt > /tmp/lut-set.txt
+diff /tmp/lut-before.txt /tmp/lut-set.txt  # only the GAMMA_LUT property: now a ramp blob
 kill %1                                    # teardown: client exit destroys the gamma-control object
 sleep 1
-modetest -M msm -p > /tmp/lut-after.txt
-diff /tmp/lut-before.txt /tmp/lut-after.txt   # no diff: value back to the before value
+modetest -M msm -c -e -p > /tmp/lut-after-full.txt
+gammalut /tmp/lut-after-full.txt > /tmp/lut-after.txt
+diff /tmp/lut-before.txt /tmp/lut-after.txt   # no diff: GAMMA_LUT back to the before value
 ```
 
 Expect: while the client holds a non-identity ramp, the DSI-1 CRTC's
@@ -516,8 +533,12 @@ ls -l /sys/bus/mipi-dsi/devices/*/driver   # bound driver: panel-samsung-ams678u
 modetest -M msm -c | grep -E "DSI-1|connected"  # DSI-1 present and connected
 hyprctl monitors all                  # display up on DSI-1?
 dmesg | grep -iE "rgb101010|ams678uw01"   # gate messages
-# host, stop and recovery (RAM boot wrote nothing; reboot returns to the installed system):
-fastboot reboot
+# host, stop and recovery (RAM boot wrote nothing; a reboot returns to the
+# installed system). `fastboot reboot` and `adb` cannot reach a phone that
+# is already running the RAM-booted Linux image — use the USB SSH link:
+ssh root@172.16.42.1 'reboot -f'
+# fallback if SSH is unreachable: forced restart, hold Power + Volume Up for
+# 10-30 s (never hold Power alone)
 ```
 
 An empty `rgb101010` grep proves nothing by itself: it also passes if the
@@ -567,7 +588,10 @@ dropped session or SSH connection between `off` and `on` would leave the
 panel dark, arm an automatic restore *before* blanking and keep an
 independent recovery path ready: the owner can run the same `dpms on`
 dispatch from a second shell (another SSH session or the console), and from
-the host `adb reboot` is the last resort.
+the host `ssh root@172.16.42.1 'reboot -f'` over the USB SSH link is the last
+resort (`adb` cannot reach the RAM-booted image); if SSH is gone too, the
+fallback is a forced restart — hold Power + Volume Up for 10-30 s, never
+hold Power alone.
 
 ```sh
 # on the phone, in the USB SSH shell:
@@ -583,8 +607,8 @@ cat /sys/class/drm/card0-DSI-1/dpms
 hyprctl dispatch "hl.dpms({ action = 'on', monitor = 'DSI-1' })"   # restore
 cat /sys/class/drm/card0-DSI-1/dpms
 pkill -f dpms-restore.sh 2>/dev/null    # disarm the automatic restore
-# host:
-adb shell dmesg | tail -20
+# host, over the USB SSH link (adb cannot reach the RAM-booted image):
+ssh root@172.16.42.1 'dmesg | tail -20'
 ```
 
 Expect: `On`, then `Off` with the panel fully dark (DCS display-off plus
