@@ -62,7 +62,7 @@ packages are installed, not only cached"]), **package dependency**
 | 3 | `systemd-firstboot` masked from the debug shell on first boot | [V] NOTES 2026-11-17 B3 | package file: `/dev/null` mask in `install` [V]; upstream images mask it too [V: U/RELEASES.md §6 first-boot row] |
 | 4 | Local build key `pacman-key --add` + `--lsign-key` on the phone | [V] NOTES 2026-11-17 night, earlier | upstream feature: `--local` images trust `keys/<codename>/public.asc` [V: U/tools/build-rootfs:119-120]; longer term the signed `[omamobile-local]` repo [V: LOCAL-REPO-PLAN §2-4] |
 | 5 | Clock set over SSH (`date -u -s @…`) because the RTC boots at 1970 | [V] NOTES 2026-11-17 night, earlier | package file: `omamobile-rtc-offset` + five units in 0.0.10 [V: `install`]; NTP once Wi-Fi is up |
-| 6 | `firstboot.conf` written over SSH by a laptop script; the script (`firstboot-answers.sh`) is private, not in git | [V] NOTES 2026-11-17 B4; audit 05 row 3 | repo tool `tools/instantnoodlep-firstboot` (audit 05 A3) + upstream feature: in-image 4096-byte placeholder filled by `rootfs/placeholders fill` before flash [V: U/RELEASES.md §6.1] |
+| 6 | `firstboot.conf` written over SSH by a laptop script; the script (`firstboot-answers.sh`) is private, not in git | [V] NOTES 2026-11-17 B4; audit 05 row 3 | planned repo tool `tools/instantnoodlep-firstboot` [I: audit 05 A3; implementation pending] + upstream feature: in-image 4096-byte placeholder filled by `rootfs/placeholders fill` before flash [V: U/RELEASES.md §6.1] |
 | 7 | Kernel modules unpacked by hand into `/usr/lib/modules/<release>` (K2, K3 sets) | [V] NOTES 2026-11-17 early morning / midday | upstream feature: `KERNEL_OUT/modules-<release>.tar.zst` baked into the image [V: U/tools/build-rootfs:149-152]; on-phone refresh `bin/omamobile modules-push` [V: U/bin/omamobile usage] |
 | 8 | `qcom/sm8250/OnePlus/instantnoodlep/a650_zap.mbn` from the owner's OTA placed on the rootfs by hand | [V] NOTES 2026-11-17 early morning | provision step, never in git or the image: `firmware.map` + extractor from the owner's own OTA (audit 05 A3/A10) [V: AGENTS.md rule 8; `device/instantnoodlep/firmware.map` header "Names only"] |
 | 9 | `linux-firmware-qcom` installed by hand; rootfs only carried `linux-firmware-other` | [V] NOTES 2026-11-17 early morning; audit 05 "Firmware på telefonen" | package dependency: `ROOTFS_PACKAGES` — the fork descriptor had `"linux-firmware-qcom linux-firmware-atheros"`, the repo's has only `"vulkan-freedreno"` [V: audit 05 row 2; `device.conf`] — restore in §3 step 0 |
@@ -90,14 +90,15 @@ Dropped, deliberately:
 
 ## 3. Build recipe: upstream's rootfs path + this repo
 
-Everything below runs offline on a laptop (omabook) with Docker + qemu-user;
+Run on a laptop (omabook) with Docker + qemu-user. [I] Network access
+is required for the initial clone and any uncached build inputs;
 no phone is touched [V: U/tools/build-packages header "without a phone"].
 
 Pins:
 
 - [V] Upstream clone at `c4623572be1c141d602cf99a83ae0bf9e3eea09c` — our
   recorded pin (LOCAL-REPO-PLAN §3, DEVICE-PACKAGE-PLAN). Upstream
-  `origin/main` is `4570f1cf`, 235 commits ahead of the pin [V: audit 05,
+  `origin/main` was recorded as `4570f1cf` [V: audit 05,
   `gh api compare`]; repinning is a separate decision (audit 05 spørgsmål 4),
   this plan pins, it does not chase.
 - [V] This repo at the branch being built (`inumineq/sw-rootfs-plan` now).
@@ -113,7 +114,7 @@ Steps:
 ```sh
 B=$HOME/orca/build-out/rootfs          # private build root, outside git
 U=$B/upstream
-R=<this repo checkout>
+R=/absolute/path/to/this/repo/checkout  # replace with the actual absolute path
 git clone https://github.com/derekross/omarchy-mobile.git "$U"
 git -C "$U" checkout c4623572be1c141d602cf99a83ae0bf9e3eea09c
 # Overlay our device tree and package (the only two paths that may differ):
@@ -187,7 +188,7 @@ under `qemu-aarch64-static` via binfmt [I: binfmt registration is a host
 setup step].
 
 1. **Archive checks** [V commands]: `zstd -t` the image, `sha256sum -c` the
-   `.sha256`, confirm the `.MANIFEST` names device `instantnoodlep` and the
+   `.sha256` from its containing directory (see I1), confirm the `.MANIFEST` names device `instantnoodlep` and the
    kernel release [V: U/RELEASES.md §6: per-device image, MANIFEST names the
    device and the installer refuses a mismatch].
 2. **Unpack**: `zstd -dc …img.zst > …img`; `blkid` Expect `TYPE="ext4"`
@@ -257,7 +258,8 @@ here.
   [V: state.md milestone Stage 0; `docs/runbooks/RESTORE-ASSETS.md`].
 - [V] The rollback `boot_b` image is identified
   [V: state.md: `~/android/build/k3-daily2-qce-gmu/boot-daily2-qce-gmu.img`].
-- [V] The built image passed §4; its `.sha256` and MANIFEST are recorded.
+- [I] The built image must pass §4; record its `.sha256` and MANIFEST
+  before the first go.
 
 ### C1. Compare, read-only (agent; phone on, USB cable)
 
@@ -282,54 +284,86 @@ Laptop first (no phone write). The `.sha256` beside the archive covers the
 `.img.zst`, not the decompressed image [V: §3 build output `.img.zst` +
 `.sha256` + `.MANIFEST`, U/tools/build-rootfs header], and the placeholder
 fill below modifies the image — so verify the `.zst` first, decompress,
-fill, then record a new sha256 of the final filled image and check against
-that, never against the `.zst`'s `.sha256`:
+fill, convert to sparse format, then record and verify a new sha256 of
+the final flash artifact:
+
+The following proposed commands [I] run from `$U` in the same shell as
+§3, with `$R` set to the absolute path of this repository. Replace `<ver>`
+with the built version. Upstream records a bare basename in the checksum
+file [V: U/tools/build-rootfs:191 at c4623572]. Stop on any command failure;
+execute the blocks in order and review each check before continuing.
 
 ```sh
+mkdir -p "$R/captures"
+CAPTURE=$(mktemp -d "$R/captures/rootfs-install.XXXXXXXX")
 # 1. Verify the .zst against its own .sha256 BEFORE decompressing
-sha256sum -c out/instantnoodlep/omamobile-rootfs-instantnoodlep-<ver>-aarch64.img.zst.sha256
+(cd out/instantnoodlep && sha256sum -c omamobile-rootfs-instantnoodlep-<ver>-aarch64.img.zst.sha256)
 zstd -dc out/instantnoodlep/omamobile-rootfs-instantnoodlep-<ver>-aarch64.img.zst \
-  > /tmp/rootfs.img
-# 2. Fill the firstboot placeholder from tools/instantnoodlep-firstboot output
+  > "$CAPTURE/rootfs.img"
+# 2. Fill the firstboot placeholder from the planned tools/instantnoodlep-firstboot output
 #    (password only as sha512-crypt hash; no secret in any image) — U/RELEASES.md
 #    §6.1 `rootfs/placeholders fill` [V]. This changes the image, so the .zst's
-#    .sha256 no longer applies to /tmp/rootfs.img.
-# 3. Record a NEW sha256 of the final filled image — private capture,
-#    gitignored, never in git [V: .gitignore `captures/`; AGENTS.md rule 4]:
-sha256sum /tmp/rootfs.img > captures/2026-12-XX/rootfs-filled.sha256
+#    .sha256 no longer applies to "$CAPTURE/rootfs.img".
 ```
 
-Fastboot session:
+[V: `tools/instantnoodlep-firstboot` is absent in this checkout.] Stop here
+until that tool and the fill procedure are available and the populated
+placeholder has been verified offline [I]. After filling, convert to Android
+sparse format using `img2simg` (required on the laptop for this runbook),
+following upstream's optional conversion [V: U/tools/install-phone:1205-1208 at
+c4623572]. Hash the actual sparse file to be flashed.
 
 ```sh
-fastboot devices                          # agent, read
-fastboot getvar current-slot              # agent, read — Expect: b
-fastboot getvar slot-successful:b         # agent, read — Expect: yes (B5 set)
-fastboot getvar all > captures/2026-12-XX/getvar-all.before
-                                          # agent, read — the 'before' snapshot,
-                                          # private, gitignored, never in git
-sha256sum -c captures/2026-12-XX/rootfs-filled.sha256
-                                          # agent, read — the filled image,
-                                          # not the .zst's .sha256
-fastboot flash userdata /tmp/rootfs.img   # OWNER GO 1 — ERASES userdata
-fastboot getvar all > captures/2026-12-XX/getvar-all.after
-                                          # agent, read back
-diff captures/2026-12-XX/getvar-all.before captures/2026-12-XX/getvar-all.after
-                                          # agent, read — Expect: no differences
-fastboot reboot                           # agent
+img2simg "$CAPTURE/rootfs.img" "$CAPTURE/rootfs.simg"
+# 3. Record a NEW sha256 of the final filled image — private capture,
+#    gitignored, never in git [V: .gitignore `captures/`; AGENTS.md rule 4]:
+sha256sum "$CAPTURE/rootfs.simg" > "$CAPTURE/rootfs-filled.sha256"
+```
+
+Fastboot session (same shell, read-only before the go). Capture both streams
+[V: STAGE-0-RUNBOOK B2; scripts/stage0-collect.sh:49]. Compare slot and
+partition keys only, using sorted snapshots [I: proposed comparison]; full
+captures stay private. Each snapshot must contain current-slot, both slots'
+successful, unbootable and retry-count keys, and partition-size and
+partition-type lines. Stop on missing keys or a failed command.
+
+```sh
+fastboot devices
+fastboot getvar current-slot              # Expect: b
+fastboot getvar slot-successful:b         # Expect: yes (B5 set)
+fastboot getvar all > "$CAPTURE/getvar-all.before" 2>&1
+grep -E 'slot-|current-slot|has-slot|partition-' "$CAPTURE/getvar-all.before" \
+  | LC_ALL=C sort > "$CAPTURE/slot-partition.before"
+sha256sum -c "$CAPTURE/rootfs-filled.sha256"
+```
+
+**OWNER GO 1** only after the before snapshot and checksum pass:
+
+```sh
+fastboot flash userdata "$CAPTURE/rootfs.simg"    # ERASES userdata
+```
+
+Read back before rebooting:
+
+```sh
+fastboot getvar all > "$CAPTURE/getvar-all.after" 2>&1
+grep -E 'slot-|current-slot|has-slot|partition-' "$CAPTURE/getvar-all.after" \
+  | LC_ALL=C sort > "$CAPTURE/slot-partition.after"
+diff "$CAPTURE/slot-partition.before" "$CAPTURE/slot-partition.after"
 ```
 
 - Expect: `flash` OKAY (ABL writes userdata in a background thread; the next
   command waits for it [V: NOTES 2026-11-16 M2 T3, Q/FastbootCmds
-  SparseImgFlashThread]); the before/after `diff` is empty — no `getvar`
-  value changes on a `userdata` flash [I: verify in the read-back].
-- Stop: any FAILED; any `sha256sum -c` mismatch; any line in the
-  before/after `diff` — do not reboot, owner decides.
-- Rollback: reflash the saved personalized `userdata.simg`
-  (`~/android/build/m2/userdata.simg`) — **OWNER GO 2**, because it is the
-  same kind of wipe — then `fastboot reboot`. Never let the phone boot slot
-  A to "recover": one stock boot reformats an ext4 `userdata` to f2fs
-  [V: NOTES 2026-11-16 night, M2 T4].
+  SparseImgFlashThread]); the filtered before/after `diff` is empty [I: verify
+  slot and partition stability in the read-back]. Only then `fastboot reboot`.
+- Stop: any FAILED; any `sha256sum -c` mismatch; incomplete snapshot; any line
+  in the filtered before/after `diff` — do not reboot, owner decides.
+- Rollback: **OWNER GO 2** for
+  `fastboot flash userdata ~/android/build/m2/userdata.simg`, then repeat the
+  snapshot comparison and reboot only on success. [I] This 2026-11-16 image
+  would lose later state; verify G0's backup and plan its restoration before
+  the first wipe. Never let the phone boot slot A to recover: one stock boot
+  reformats an ext4 `userdata` to f2fs [V: NOTES 2026-11-16 night, M2 T4].
 
 ### I2. First boot (agent reads; owner at the screen if anything asks)
 
@@ -375,26 +409,34 @@ pacman -Q | wc -l        # compare with the image MANIFEST
 
 Two steps, each with its own **OWNER GO** for that step only.
 
-**I5a. Flash the new `boot_b`.** The image is the boot image packed from the
-§3 kernel build at the exact path
-`~/android/build/<kernel-release>/boot-<kernel-release>.img`, with its
-sha256 in that directory's `SHA256SUMS` [V: the convention every
-`boot-*.img` here follows — state.md's
-`~/android/build/k3-daily2-qce-gmu-typec/boot-daily2-qce-gmu-typec.img`
-(sha256 `ce752094…`) and DAILY-K3-PLAN §6's `boot-daily.SHA256SUMS`; the
-release string is the pinned one from §3, written out in full at run time —
-no `<img>` placeholder]. Agent, reads only, before the go:
+**I5a. Flash the new `boot_b`.** [I] Before the gate, record the absolute
+path of the actual boot image packed from the §3 kernel build, its full
+64-character SHA256 recorded when that image was built, and the complete
+kernel release. The artifact directory and kernel release are separate
+names [V: state.md "The phone right now":
+`~/android/build/k3-daily2-qce-gmu-typec/boot-daily2-qce-gmu-typec.img`,
+release `7.3.0-rc6-instantnoodlep-k3-daily2-qce-gmu-typec`]. Replace all
+three quoted values below with the actual values before executing. Stop
+if the build-time image hash or exact path is unavailable. Agent, reads
+only, before the go:
 
 ```sh
-sha256sum -c ~/android/build/<kernel-release>/SHA256SUMS  # Stop on any mismatch
+BOOT_IMAGE='/absolute/path/to/actual/boot-image.img'
+BOOT_SHA256='<full build-time SHA256 of that boot image>'
+BOOT_RELEASE='<complete kernel release from the build>'
+printf '%s  %s\n' "$BOOT_SHA256" "$BOOT_IMAGE" | sha256sum -c -
+# Stop on any mismatch or failed check.
 fastboot getvar current-slot        # Expect: b
 fastboot getvar slot-successful:b   # Expect: yes (B5 set)
 fastboot getvar slot-unbootable:b   # Expect: no
 fastboot getvar slot-retry-count:b   # recorded
+fastboot getvar slot-successful:a    # recorded
+fastboot getvar slot-unbootable:a    # recorded
+fastboot getvar slot-retry-count:a   # recorded
 ```
 
 **OWNER GO for I5a only:**
-`fastboot flash boot_b ~/android/build/<kernel-release>/boot-<kernel-release>.img`
+`fastboot flash boot_b "$BOOT_IMAGE"`
 
 Agent, reads only, after:
 
@@ -403,20 +445,38 @@ fastboot getvar current-slot        # Expect: b
 fastboot getvar slot-successful:b   # Expect: no — the flash clears the B5 mark
 fastboot getvar slot-unbootable:b   # Expect: no
 fastboot getvar slot-retry-count:b   # Expect: 7
+fastboot getvar slot-successful:a    # Expect: unchanged
+fastboot getvar slot-unbootable:a    # Expect: unchanged
+fastboot getvar slot-retry-count:a   # Expect: unchanged
 ```
 
 - Expect: `Sending 'boot_b'` … `OKAY`, `Writing 'boot_b'` … `OKAY`
-  [V: DAILY-K3-RUNBOOK F2] plus the four getvars above — a `boot_b` flash
+  [V: DAILY-K3-RUNBOOK F2] plus the getvars above — a `boot_b` flash
   clears `slot-successful:b` and resets the retry count to 7
   [V: NOTES 2026-11-17 B2; BRINGUP-M1b-PLAN §2; DAILY-K3-RUNBOOK Part F].
-- Stop: any `FAILED`; `current-slot` not `b`; `slot-unbootable:b: yes`; any
+- Stop: any `FAILED`; any getvar differing from its expected value; any
   slot-A value changed — do not reboot, owner decides.
 - Rollback: **OWNER GO** (same kind of write, so its own go): verify the
-  rollback image's sha256 against the value recorded in state.md
-  (`c431ddb9…`), then
+  rollback image's full build-time sha256 (the prefix recorded in state.md
+  is `c431ddb9…`; obtain the full digest before the gate), then
   `fastboot flash boot_b ~/android/build/k3-daily2-qce-gmu/boot-daily2-qce-gmu.img`
-  [V: state.md "The phone right now"; G0 above], then the four getvars again,
-  then I5b.
+  [V: state.md "The phone right now"; G0 above], then the same getvars again,
+  then the boot check below with the rollback kernel release, then I5b.
+
+Before I5b, boot Arch once [V: DAILY-K3-RUNBOOK F4; B5 step 1 reads from
+Arch]. Only after all post-flash checks pass:
+
+```sh
+fastboot reboot
+ssh root@172.16.42.1 'uname -r; systemctl is-system-running'
+```
+
+- Expect [I]: SSH within 2 minutes, `uname -r` equals `$BOOT_RELEASE`
+  (or the recorded rollback release), and system state `running`.
+- Stop: no SSH within 2 minutes, wrong release or failed system state.
+  Return to fastboot via the debug shell or owner's button route and use
+  I5a's owner-gated rollback [V: DAILY-K3-RUNBOOK F4]. The first boot leaves
+  6 retries [V: F4]; limit attempts to two and keep the retry count above 0.
 
 **I5b. Rerun the B5 success mark.** Separate following step, **OWNER GO for
 I5b only**: exactly BRINGUP-M1b-PLAN §7 B5 steps 1-3 with
@@ -432,7 +492,8 @@ Part F]).
   no`, `current-slot: b`, slot A unchanged
   [V: BRINGUP-M1b-PLAN §7 B5; `tools/instantnoodlep-slot-b-mark` header].
 - Stop: the tool refuses, or any read-back mismatch — then the B5 rollback:
-  write the four `orig/` sectors back the same way and read them back before
+  after a separate **OWNER GO**, write the four `orig/` sectors back the
+  same way and read them back before
   any reboot [V: BRINGUP-M1b-PLAN §7 B5].
 - Rollback: the B5 rollback above, or I5a's rollback image reflashed
   (owner go) followed by I5b again. Never let the retry count reach 0: at 0
