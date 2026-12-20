@@ -58,7 +58,7 @@ packages are installed, not only cached"]), **package dependency**
 | # | Hand change on the phone today | Source | Lives instead |
 | --- | --- | --- | --- |
 | 1 | Root SSH authorized keys baked into the 11-16 `userdata.simg` copy | [V] NOTES 2026-11-16 night (M2 T3) | upstream feature: `omamobile-firstboot` `SSH_KEY` from `/etc/omamobile/firstboot.conf`, filled into the image placeholder at install [V: U/RELEASES.md §6.1; note: the key is deliberately not in the placeholder] + provision script (audit 05 A2) |
-| 2 | usb0 networkd/NM files from package 0.0.2 baked into the image | [V] NOTES 2026-11-16 night (M2 T3) | package file: `20-usb-gadget.network` and the NM policy are in 0.0.10's `install` [V: `packages/omamobile-device-instantnoodlep/install`] |
+| 2 | usb0 networkd/NM files from package 0.0.2 baked into the image | [V] NOTES 2026-11-16 night (M2 T3) | package file: `20-usb-gadget.network` is in 0.0.10's `install` [V: `packages/omamobile-device-instantnoodlep/install:17`]; NM policy restoration is planned in row 16 [I] |
 | 3 | `systemd-firstboot` masked from the debug shell on first boot | [V] NOTES 2026-11-17 B3 | package file: `/dev/null` mask in `install` [V]; upstream images mask it too [V: U/RELEASES.md §6 first-boot row] |
 | 4 | Local build key `pacman-key --add` + `--lsign-key` on the phone | [V] NOTES 2026-11-17 night, earlier | upstream feature: `--local` images trust `keys/<codename>/public.asc` [V: U/tools/build-rootfs:119-120]; longer term the signed `[omamobile-local]` repo [V: LOCAL-REPO-PLAN §2-4] |
 | 5 | Clock set over SSH (`date -u -s @…`) because the RTC boots at 1970 | [V] NOTES 2026-11-17 night, earlier | package file: `omamobile-rtc-offset` + five units in 0.0.10 [V: `install`]; NTP once Wi-Fi is up |
@@ -72,7 +72,7 @@ packages are installed, not only cached"]), **package dependency**
 | 13 | Wi-Fi power save change (0.0.9, #153; 212 → 130 mA measured) | [V] state.md; audit 05 row 5 | package file: `NetworkManager/zz-omamobile-instantnoodlep-wifi-powersave.conf` [V: `install`] |
 | 14 | UFW blocks SSH on `wlp1s0` (phone-side firewall state) | [V] state.md | upstream feature: firstboot sets ufw SSH on `usb0` [V: U/RELEASES.md §6 first-boot row] |
 | 15 | BT public address set with `btmgmt public-addr` by hand | [V] state.md M5 Wi-Fi/BT; NOTES 2026-11-17 night | package file: `udev/80-omamobile-bt-public-addr.rules` + `omamobile-bt-public-addr@.service` + helper [V: `install`] |
-| 16 | Fork 0.0.3's `10-omamobile-storage.rules`, `10-omamobile-watchdog.conf` and NM `usb0` conf; [I] pacman deleted them at the 0.0.3→0.0.6 upgrade | [V] audit 05 row 6 (files exist in fork `c8d81668`; absent from `install` on `main`) | package file again (audit 05 A5): upstream requires the storage rule in Arch [V: U/CONTRIBUTING.md:90]; the watchdog drop-in is covered by `systemd.watchdog_sec=20` on the cmdline [V: `device.conf` `VENDOR_CMDLINE`] |
+| 16 | Fork 0.0.3's `10-omamobile-storage.rules`, `10-omamobile-watchdog.conf` and NM `usb0` conf; [I] pacman deleted them at the 0.0.3→0.0.6 upgrade | [V] audit 05 row 6 (files exist in fork `c8d81668`; absent from `install` on `main`) | package file again (audit 05 A5): restore the NM `usb0` policy [I: pending package change; only NM Wi-Fi powersave is installed today, `packages/omamobile-device-instantnoodlep/install:16-17`]; upstream requires the storage rule in Arch [V: U/CONTRIBUTING.md:90]; the watchdog drop-in is covered by `systemd.watchdog_sec=20` on the cmdline [V: `device.conf` `VENDOR_CMDLINE`] |
 | 17 | `systemd-vconsole-setup.service` masked (hung two boots 2026-11-18) | [V] NOTES 2026-11-18 | package file: mask in `install` [V] |
 | 18 | Per-user profiles (Chromium mobile profile, Foot, app scaling) from 0.0.6/0.0.7 | [V] audit 05 row "Brugerprofiler" | package files: `chromium/`, `scaling/`, mobile-profile service [V: `install`] |
 
@@ -170,9 +170,11 @@ What the image contains and does not: pacstrap of `rootfs/packages.base`
 minus `rootfs/packages.omarchy-skip`, `rootfs/packages.omamobile`, the device
 package and `ROOTFS_PACKAGES`, the `[omamobile]` repo copy, the kernel
 modules, firstboot placeholders; no user, no SSH/host keys, no pacman
-keyring, no machine-id, label `omamobile-root` [V: U/tools/build-rootfs
-header; U/RELEASES.md §6]. Firmware is **not** in the image: it is extracted
-from the owner's own OTA at provision time per `firmware.map` (audit 05
+keyring, `/etc/machine-id` contains `uninitialized`, no
+`/var/lib/dbus/machine-id` or `/var/lib/systemd/random-seed`, label
+`omamobile-root` [V: U/tools/build-rootfs header; U/RELEASES.md §6;
+U/rootfs/build-inside:230-234 at c4623572]. Firmware is **not** in the image:
+it is extracted from the owner's own OTA at provision time per `firmware.map` (audit 05
 A3/A10), and `linux-firmware-*` comes in as a package dependency [V: row 8-9
 above; AGENTS.md rule 8].
 
@@ -201,10 +203,11 @@ setup step].
    MANIFEST [I: exact equality check to write]; `pacman -Q
    omamobile-device-instantnoodlep` = the built version [V expected];
    `pacman -Qkk omamobile-device-instantnoodlep` reports no missing/changed
-   payload [I: first run decides]; image has no `/etc/machine-id`, no
-   `/root/.ssh`, root locked, placeholders present as 4096-byte blocks
-   [V: U/build-rootfs header; U/RELEASES.md §6.1; checked by upstream
-   `tests/rootfs-smoke` [V: U/RELEASES.md §6]].
+   payload [I: first run decides]; Expect `/etc/machine-id` contains
+   `uninitialized`, no `/var/lib/dbus/machine-id` or
+   `/var/lib/systemd/random-seed`, no `/root/.ssh`, root locked, and
+   placeholders present as 4096-byte blocks [V: U/rootfs/build-inside:229-234
+   at c4623572; U/tests/rootfs-smoke:189 at c4623572; U/RELEASES.md §6.1].
 4. **Repo tests on the host**: `packages/omamobile-device-instantnoodlep/test/all`
    (needs `shellcheck`, present on omabook [V: `which shellcheck` here];
    it stops where shellcheck is missing [V: audit 05 row 5]),
@@ -219,17 +222,22 @@ setup step].
      --private-report <gitignored path, e.g. under captures/> --root "$ROOT"
    ```
 
-   Expected: exit 0, `No drift` for the device-package payload; `Enabled
-   link …` lines for the package's units and standard systemd links;
-   `DRIFT unowned generated …` counts for pacman keyring/CA/locale/depmod
-   output (all in the tool's generated table [V: `generated_paths`]);
-   `Home inventory` count 0 (fresh image) [V: U/build-rootfs header: no
-   user]. Known exception until audit 05 A4 item 5 lands: a
-   `DRIFT package-commit` line, because `install` does not yet stamp
-   `/usr/share/omamobile/device-instantnoodlep/commit` [V: no such line in
-   `packages/…/install`; the tool reports it when the baseline lacks the
-   stamp [V: drift code `baseline_stamp` check]]. Against the phone today
-   the same tool over `--ssh root@172.16.42.1` shows the real drift:
+   Expect [I: verify on the first build]: exit 1, with only
+   `DRIFT unowned generated …` lines for generated paths such as CA/locale/depmod
+   output [V: `tools/instantnoodlep-drift` `generated_paths`], plus
+   informational enabled-link lines. The public output drops
+   the internal `Q` tag, and any `DRIFT ` line sets exit 1; `No drift`
+   appears only at exit 0 [V: `tools/instantnoodlep-drift:416-423,568-581`].
+   If there are no generated-path lines, exit 0 with `No drift` also passes.
+   Stop on any other `DRIFT ` line or any exit status other than 0 or 1.
+   Expect no `Home inventory` line on the fresh image [I: no user in the
+   image; V: `tools/instantnoodlep-drift:421-423` emits the line only for a
+   nonzero count].
+   An unstamped install reports `Installed package commit unavailable`;
+   a `DRIFT package-commit` line requires a readable regular stamp file
+   and a mismatch when the baseline has no stamp [V: drift tool:101,299-306;
+   `packages/omamobile-device-instantnoodlep/install` has no commit stamp].
+   Against the phone today the same tool over `--ssh root@172.16.42.1` shows the real drift:
    package-version 0.0.7 vs `main`'s 0.0.10, hand-placed files as
    `unowned`/`local-change` [V: state.md for the versions; I: exact rows
    until the T1 census, audit 05 T1].
@@ -251,9 +259,10 @@ here.
 
 ### G0. Preconditions (all must be true before any go)
 
-- [V] T2 backup exists: tar of the phone's `/etc`, `/home`, Wi-Fi profiles
-  and BT state over USB SSH to omabook, with sha256 and a test extraction
-  (audit 05 T2; no backup exists today [V: audit 05 "Blokeringer" 1]).
+- [I] T2 backup must exist before any go: tar of the phone's `/etc`,
+  `/home`, Wi-Fi profiles and BT state over USB SSH to omabook, with sha256
+  and a test extraction. No backup was recorded at the audit date
+  [V: audit 05 T2 and "Blokeringer" 1].
 - [V] Restore assets R1-R5 (full OTA + MSM package) are on the laptop
   [V: state.md milestone Stage 0; `docs/runbooks/RESTORE-ASSETS.md`].
 - [V] The rollback `boot_b` image is identified
@@ -318,6 +327,9 @@ img2simg "$CAPTURE/rootfs.img" "$CAPTURE/rootfs.simg"
 # 3. Record a NEW sha256 of the final filled image — private capture,
 #    gitignored, never in git [V: .gitignore `captures/`; AGENTS.md rule 4]:
 sha256sum "$CAPTURE/rootfs.simg" > "$CAPTURE/rootfs-filled.sha256"
+sha256sum -c "$CAPTURE/rootfs-filled.sha256"
+# Remove the temporary raw image only after successful conversion and hash check.
+rm -f -- "$CAPTURE/rootfs.img"
 ```
 
 Fastboot session (same shell, read-only before the go). Capture both streams
@@ -325,15 +337,27 @@ Fastboot session (same shell, read-only before the go). Capture both streams
 partition keys only, using sorted snapshots [I: proposed comparison]; full
 captures stay private. Each snapshot must contain current-slot, both slots'
 successful, unbootable and retry-count keys, and partition-size and
-partition-type lines. Stop on missing keys or a failed command.
+partition-type lines. The proposed helper [I] checks these keys in each
+sorted snapshot. Stop on missing keys or a failed command.
 
 ```sh
+check_snapshot() {
+  local snapshot=$1 key
+  for key in current-slot slot-successful:a slot-successful:b \
+    slot-unbootable:a slot-unbootable:b slot-retry-count:a slot-retry-count:b; do
+    grep -qE "(^|[[:space:]])${key}:[[:space:]]*[^[:space:]]" "$snapshot" || return 1
+  done
+  grep -qE '(^|[[:space:]])partition-size:[^:[:space:]]+:[[:space:]]*[^[:space:]]' "$snapshot" || return 1
+  grep -qE '(^|[[:space:]])partition-type:[^:[:space:]]+:[[:space:]]*[^[:space:]]' "$snapshot" || return 1
+}
+
 fastboot devices
 fastboot getvar current-slot              # Expect: b
 fastboot getvar slot-successful:b         # Expect: yes (B5 set)
 fastboot getvar all > "$CAPTURE/getvar-all.before" 2>&1
 grep -E 'slot-|current-slot|has-slot|partition-' "$CAPTURE/getvar-all.before" \
   | LC_ALL=C sort > "$CAPTURE/slot-partition.before"
+check_snapshot "$CAPTURE/slot-partition.before"
 sha256sum -c "$CAPTURE/rootfs-filled.sha256"
 ```
 
@@ -349,6 +373,7 @@ Read back before rebooting:
 fastboot getvar all > "$CAPTURE/getvar-all.after" 2>&1
 grep -E 'slot-|current-slot|has-slot|partition-' "$CAPTURE/getvar-all.after" \
   | LC_ALL=C sort > "$CAPTURE/slot-partition.after"
+check_snapshot "$CAPTURE/slot-partition.after"
 diff "$CAPTURE/slot-partition.before" "$CAPTURE/slot-partition.after"
 ```
 
@@ -397,13 +422,17 @@ tools/instantnoodlep-drift --ref <build-ref> \
 pacman -Q | wc -l        # compare with the image MANIFEST
 ```
 
-- Expect: exit 0, `No drift` for the payload; only `Enabled link`,
-  generated and home-inventory lines remain, plus the known
-  `package-commit` line until A4 lands [V: §4.5]. `pacman -Q` matches the
-  MANIFEST [I: first run]. Record the run in NOTES.md.
-- Stop/Rollback: any `DRIFT changed/missing` on a package-owned path →
-  reinstall that package from the in-image repo (`pacman -S <name>`, OWNER
-  GO) or roll back the whole root with I1's rollback.
+- Expect [I: first run]: exit 1, with only `DRIFT unowned generated …`
+  lines, plus informational enabled-link and home-inventory lines. Exit 0
+  with `No drift` also passes if there are no generated-path lines. An
+  unstamped install reports `Installed package commit unavailable`
+  [V: §4.5]. `pacman -Q` matches the MANIFEST [I: first run]. Record the
+  run in NOTES.md.
+- Stop/Rollback: any other `DRIFT ` line or exit status other than 0 or 1
+  stops acceptance. Diagnose the reported discrepancy before continuing.
+  For a changed or missing package-owned path, reinstall that package from
+  the in-image repo (`pacman -S <name>`, OWNER GO) or roll back the whole
+  root with I1's rollback.
 
 ### I5. Only if `boot_b` itself changes (separate gate — not part of this install)
 
@@ -510,7 +539,7 @@ here — slot B is already active [V: state.md].
 | [I] | Resolved by |
 | --- | --- |
 | Exact drift rows on the phone today (which §2 rows are really present, whether the three 0.0.3 security files are gone) | T1 census with `tools/instantnoodlep-drift --ssh` (audit 05 T1) |
-| `DRIFT package-commit` line against any built image | audit 05 A4 item 5: `install` stamps the commit file |
+| Unavailable installed package commit on unstamped builds | audit 05 A4 item 5: `install` stamps the commit file; verify that the stamp matches the build ref |
 | nspawn/qemu-user boot of the built image reaching `multi-user.target` | §4.6 run (audit 05 A15) |
 | Package-list diff vs the 2026-11-17 MANIFEST explained line by line | first §3 build, acceptance in §3 |
 | `firmware.map`'s `image:` prefix becoming upstream's `source-in-vendor\|destination` format | audit 05 A10 extractor change in a fork of `U/tools/extract-vendor-firmware` |
