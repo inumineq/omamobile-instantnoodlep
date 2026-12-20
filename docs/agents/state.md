@@ -39,7 +39,7 @@ of it from `origin/main` plus the pushed branches.
 - [V] Blockers before `boot_b`: after DP alt mode the USB gadget dies until reboot (QMP combo PHY init timeout, `ep0out`), and USB2 behind a 4-lane DP monitor does not enumerate (keyboard/mouse). Learning 2026-11-18 slim-all.
 | M5 power | P1 gauge works on a RAM boot; P2 charger image hangs early at boot (P2b in progress); no charging under any of our kernels [V: POWER-M5-PLAN §7.3-7.4]. New k3-daily2 evidence shows `sync_state()` pending on crypto and GMU; QCE diagnostic RAM candidate `7.3.0-rc6-instantnoodlep-k3-daily2-qce` built offline at `image_size=0x1750000` [V: `device/instantnoodlep/PM-PLAN.md` §4.4]. Screen-off idle audit and PM1 diagnostic candidate are prepared offline; `image_size=0x1780000` [V: `docs/research/idle-power-sm8250.md`]. GMU sync_state candidate `k3-daily2-qce-gmu` built on omaserver (kernel branch `instantnoodlep-k3-daily2-qce-gmu` @ `bd566b604`, patch in `device/instantnoodlep/patches/pm/`) [V: PM-PLAN §4.5]. |
 | M5 camera (M-CAM1 front IMX471) | Kernel series rebuilt on slim K3 with omabook clang 23.1.3: branch `instantnoodlep-k3-slim-cam` @ `d53d0fd6baaa`, release `7.3.0-rc6-instantnoodlep-k3-slim-cam-gd53d0fd6baaa`, `image_size` 0x1720000 (ceiling 0x2b60000), dtbs_check clean, camera stack (CAMSS/camcc/CCI/imx471) as **modules** so a probe hang cannot block boot, one IMX471 on CCI1 master 1 to CSIPHY3 in the DTB, RAM image `~/android/build/k3-slim-cam-ram/boot-slim-cam.img` [V: CAMERA-PLAN §9.5]. No RAM boot or frame yet; coordinator gates C0-C5 pending. The earlier MBP clang 19 candidate (`g70d0761d1`, image_size 0x2cd0000, froze) is superseded. |
-| M5 camera hang bisect | Three built-in probe candidates are staged on `instantnoodlep-k3-cam-bisect` at B1/B2/B3 commits; CAMCC, then CCI with the sensor client disabled, then full CAMSS+IMX471. Releases, image sizes, hashes and exact deltas are in `device/instantnoodlep/CAMERA-BISECT.md`; all fit the ABL ceiling [V]. The first failing rung is still [I], pending owner RAM boots. 2026-12-20: test images and modules for B2, B3, B3+0170 are staged on the phone; the first B2 `fastboot boot` froze in ABL (no kernel text), which is not a result. |
+| M5 camera hang bisect | Three built-in probe candidates are staged on `instantnoodlep-k3-cam-bisect` at B1/B2/B3 commits; CAMCC, then CCI with the sensor client disabled, then full CAMSS+IMX471. Releases, image sizes, hashes and exact deltas are in `device/instantnoodlep/CAMERA-BISECT.md`; all fit the ABL ceiling [V]. The first failing rung is still [I], pending owner RAM boots. [V: coordinator phone session 2026-12-20] Test images and modules for B2, B3 and B3+0170 (B3 plus Nura CCI patch 0170) are staged on the phone; the first B2 `fastboot boot` froze in ABL (no kernel text, owner report), which is not a result. |
 
 ## The phone right now
 
@@ -60,15 +60,15 @@ of it from `origin/main` plus the pushed branches.
 - [V] Fastboot boots freeze in the bootloader ("fastboot with glitch", no
   kernel text) when the cable is in during the reboot; the kernel never
   started, so those freezes say nothing about the image under test.
-- [V] Device package on the phone: 0.0.10, installed 2026-12-20 with the
+- [V: coordinator phone session 2026-12-20] Device package on the phone: 0.0.10, installed 2026-12-20 with the
   owner's go (`pacman -U --overwrite` for the hand-installed RTC, charger and
   Wi-Fi power-save files, which were byte-identical apart from the build
   timestamp and a comment header). `tools/instantnoodlep-drift` afterwards
   reports only the local mirrorlist change and runtime state. A full rootfs
   backup taken just before is kept off-repo by the owner.
-- [V] Battery (bq27411, 2026-12-20): charge_full 3323 mAh of 4455 mAh design,
+- [V: coordinator phone session, bq27411 sysfs] Battery (2026-12-20): charge_full 3323 mAh of 4455 mAh design,
   about 75 % health.
-- [V] Booting with the cable in starts Linux with `androidboot.mode=charge`
+- [V: coordinator phone session, /proc/cmdline] Booting with the cable in starts Linux with `androidboot.mode=charge`
   (`startupmode=dc_charger`) on the cmdline; Linux runs normally.
 - [V] Stays off only with the USB cable out (`off-mode-charge:1`;
   learning `l-838f7998`). Forced restart is Power + Volume Up (logind ignores
