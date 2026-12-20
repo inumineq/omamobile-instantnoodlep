@@ -124,7 +124,7 @@ for test in tests/* tests/*/check packages/*/test/all; do
   fi
 done
 if [[ -f packages/drafts/check-drafts ]]; then
-  run_check packages/drafts/check-drafts packages/drafts/check-drafts "${NURA_DRAFT_SRCDEST:---download}"
+  run_check packages/drafts/check-drafts packages/drafts/check-drafts "${NURA_DRAFT_SRCDEST:---cache}"
 fi
 run_check scripts/check-commit-emails check_emails "${1:-origin/main..HEAD}"
 run_check 'scripts/trail-lite lint' scripts/trail-lite lint

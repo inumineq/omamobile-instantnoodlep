@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Exercise source caching without makepkg or network access.
+set -euo pipefail
+
+root=$(cd -- "${BASH_SOURCE[0]%/*}/.." && pwd)
+fixture=$(mktemp -d)
+trap 'rm -rf -- "$fixture"' EXIT
+mkdir -p "$fixture/drafts/example" "$fixture/bin" "$fixture/upstream" "$fixture/strict"
+cp "$root/packages/drafts/check-drafts" "$fixture/drafts/"
+touch "$fixture/drafts/example/PKGBUILD"
+export FIXTURE="$fixture"
+export PATH="$fixture/bin:$PATH"
+export XDG_CACHE_HOME="$fixture/xdg"
+cache="$XDG_CACHE_HOME/omamobile/draft-sources"
+checker="$fixture/drafts/check-drafts"
+
+printf 'archive bytes\n' > "$fixture/upstream/archive.tar.gz"
+printf 'patch bytes\n' > "$fixture/upstream/change.patch"
+archive_hash=$(sha256sum < "$fixture/upstream/archive.tar.gz")
+patch_hash=$(sha256sum < "$fixture/upstream/change.patch")
+printf '\tsource = https://fixture.invalid/archive.tar.gz\n\tsource = change.patch::https://fixture.invalid/other.patch\n\tsha256sums = %s\n\tsha256sums = %s\n' \
+  "${archive_hash%% *}" "${patch_hash%% *}" > "$fixture/metadata"
+touch "$fixture/fetches"
+
+cat > "$fixture/bin/makepkg" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+case $1 in
+  --printsrcinfo) cat "$FIXTURE/metadata" ;;
+  --verifysource)
+    for file in archive.tar.gz change.patch; do
+      [[ ! -e $SRCDEST/$file ]] || continue
+      printf '%s\n' "$file" >> "$FIXTURE/fetches"
+      if [[ ${BAD_FETCH:-0} == 1 ]]; then
+        printf 'bad download\n' > "$SRCDEST/$file"
+      else
+        cp "$FIXTURE/upstream/$file" "$SRCDEST/$file"
+      fi
+    done
+    ;;
+  -o)
+    # Preparation only accepts the exact expected bytes.
+    for file in archive.tar.gz change.patch; do
+      cmp "$FIXTURE/upstream/$file" "$SRCDEST/$file"
+    done
+    ;;
+  *) exit 99 ;;
+esac
+STUB
+chmod +x "$fixture/bin/makepkg"
+
+"$checker" --cache
+cmp "$fixture/upstream/archive.tar.gz" "$cache/archive.tar.gz"
+cmp "$fixture/upstream/change.patch" "$cache/change.patch"
+test "$(wc -l < "$fixture/fetches")" -eq 2
+echo 'ok - cache miss fetched and published both sources'
+
+"$checker"
+test "$(wc -l < "$fixture/fetches")" -eq 2
+echo 'ok - cache hit did not fetch'
+
+printf 'corrupt archive\n' > "$cache/archive.tar.gz"
+"$checker" --cache
+cmp "$fixture/upstream/archive.tar.gz" "$cache/archive.tar.gz"
+test "$(wc -l < "$fixture/fetches")" -eq 3
+echo 'ok - corrupt non-patch source was refetched'
+
+printf 'corrupt patch\n' > "$cache/change.patch"
+if BAD_FETCH=1 "$checker" --cache > "$fixture/error" 2>&1; then
+  echo 'bad download unexpectedly accepted' >&2
+  exit 1
+fi
+grep -Fq 'SHA-256 mismatch' "$fixture/error"
+test "$(cat "$cache/change.patch")" = 'corrupt patch'
+"$checker" --cache
+cmp "$fixture/upstream/change.patch" "$cache/change.patch"
+echo 'ok - bad download rejected before publication'
+
+if BAD_FETCH=1 "$checker" --cache "$fixture/empty-cache" > "$fixture/error" 2>&1; then
+  echo 'bad download on a miss unexpectedly accepted' >&2
+  exit 1
+fi
+test ! -e "$fixture/empty-cache/archive.tar.gz"
+test ! -e "$fixture/empty-cache/change.patch"
+echo 'ok - failed cold-cache fill published no source files'
+
+before=$(wc -l < "$fixture/fetches")
+if "$checker" "$fixture/strict" > "$fixture/error" 2>&1; then
+  exit 1
+fi
+grep -Fq 'missing or invalid cached source' "$fixture/error"
+cp "$cache/"* "$fixture/strict/"
+"$checker" "$fixture/strict"
+printf 'corrupt\n' > "$fixture/strict/archive.tar.gz"
+if "$checker" "$fixture/strict" > "$fixture/error" 2>&1; then
+  exit 1
+fi
+test "$(wc -l < "$fixture/fetches")" -eq "$before"
+"$checker" --download
+test "$(wc -l < "$fixture/fetches")" -eq "$((before + 2))"
+echo 'ok - strict and fresh download modes retained'
