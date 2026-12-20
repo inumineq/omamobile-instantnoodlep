@@ -56,20 +56,36 @@ low host memory on old WLAN.HST firmware); neither affects roaming [V].
   `remain_on_channel`/`cancel_remain_on_channel` (`mac.c:9705`, `mac.c:9685`),
   and sets `WIPHY_FLAG_HAS_REMAIN_ON_CHANNEL` (`mac.c:10555`). mac80211 sets
   `WIPHY_FLAG_OFFCHAN_TX` for every driver
-  (`K/net/mac80211/main.c:866`). Therefore scans while associated are
-  possible: mac80211 runs the scan in software, parks the vif off-channel
-  during scan bursts (`K/net/mac80211/scan.c:519,583,1070,1080` call
-  `ieee80211_offchannel_return`/`ieee80211_offchannel_stop_vifs`), and the
-  firmware does the RF work via `WMI_START_SCAN_CMDID`.
+  (`K/net/mac80211/main.c:866`). Because the driver provides `.hw_scan`,
+  mac80211 takes the hardware-scan branch and calls `drv_hw_scan`
+  (`K/net/mac80211/driver-ops.h`), i.e. `ath11k_mac_op_hw_scan`, which sends
+  `WMI_START_SCAN_CMDID` — the firmware does the RF work, not mac80211. The
+  software-scan branch (`ieee80211_start_sw_scan`, taken at
+  `K/net/mac80211/scan.c:519` only when the driver has no `.hw_scan`, parking
+  the vif off-channel via `ieee80211_offchannel_stop_vifs`/
+  `ieee80211_offchannel_return` at `scan.c:583,1070,1080`) is NOT used for
+  ath11k [V: `__ieee80211_start_scan` in torvalds/linux master
+  `net/mac80211/scan.c`: `if (hw_scan) rc = drv_hw_scan(local, sdata,
+  local->hw_scan_req); else rc = ieee80211_start_sw_scan(local);` — fetched
+  2026-12-11]. Scans while associated are therefore possible, with
+  off-channel probe TX covered by `WIPHY_FLAG_OFFCHAN_TX`.
 - [V] QCA6390-specific: when the firmware advertises service bit 357
   `WMI_TLV_SERVICE_SUPPORT_11D_FOR_HOST_SCAN`
   (`K/drivers/net/wireless/ath/ath11k/wmi.h:2142`), the driver sends
-  `WMI_11D_SCAN_START_CMDID` before every host scan
-  (`K/drivers/net/wireless/ath/ath11k/mac.c:4212-4218`). This 11d scan
-  offload for QCA6390/WCN6855 went through the mailing list:
+  `WMI_11D_SCAN_START_CMDID` before `WMI_START_SCAN_CMDID` — but only while
+  the 11d state is `ATH11K_11D_PREPARING` (`ar->state_11d ==
+  ATH11K_11D_PREPARING`, `K/drivers/net/wireless/ath/ath11k/mac.c:4219`), not
+  before every host scan. This 11d scan offload for QCA6390/WCN6855 went
+  through the mailing list:
   https://lkml.kernel.org/linux-wireless/20220106071812.GA3897@kili/T/
-  [V: thread subject "[PATCH v3 0/3] ath11k: add 11d scan offload support for
-  QCA6390/WCN6855"].
+  ("[PATCH v3 0/3] ath11k: add 11d scan offload support for QCA6390/WCN6855");
+  the PREPARING-state condition is the later mainline form, see the ath-next
+  sync patch at
+  http://lists.infradead.org/pipermail/lede-commits/2023-April/017915.html
+  [V: upstream mainline `ath11k_mac_op_hw_scan` contains `if (ar->state_11d
+  == ATH11K_11D_PREPARING &&
+  test_bit(WMI_TLV_SERVICE_SUPPORT_11D_FOR_HOST_SCAN, ar->ab->wmi_ab.svc_map))
+  ath11k_mac_11d_scan_start(ar, arvif->vdev_id);` — patch fetched 2026-12-11].
 
 ### Roaming: host-driven, not firmware-offloaded
 
@@ -323,13 +339,13 @@ nmcli instead.
 | # | Command (as root on the phone) | Expected output |
 | --- | --- | --- |
 | 1 | `NetworkManager --print-config \| grep -A5 'omamobile-instantnoodlep-wifi'` | Both sections with the keys from §6; no "unknown key" warnings |
-| 2 | `nmcli -g 802-11-wireless.cloned-mac-address,802-11-wireless.powersave,ipv4.route-metric connection show <wifi-con>` and `nmcli -g connection.autoconnect-priority connection show <wifi-con>` | `stable`, `0` (unset, so conf.d decides), `100`, and `10` |
+| 2 | `nmcli -g 802-11-wireless.cloned-mac-address,802-11-wireless.powersave,ipv4.route-metric connection show <wifi-con>` and `nmcli -g connection.autoconnect-priority connection show <wifi-con>`; effective values from `ip -4 route show default` and `ip link show wlp1s0` (check 4) | The profile's own values only: cloned-mac-address unset (empty), `0`, `0`, and `10`. `nmcli connection show` does not print the conf.d `[connection-*]` defaults — they apply only because the profile leaves those properties unset [V: NetworkManager.conf(5), CONNECTION SECTION: the per-profile value is the special "fall back to the conf default" value, usually empty or 0] — so `stable` and `100` are NOT printed here; the effective values are `default via ... metric 100` in `ip -4 route` and the stable MAC on `wlp1s0` |
 | 3 | `iw dev wlp1s0 get power_save` | `Power save: on` — unchanged by this proposal; regression check against PR #153 |
 | 4 | Note the MAC in `ip link show wlp1s0`; run `nmcli device wifi rescan` and poll `ip link show wlp1s0` during the scan | During the scan the interface MAC is a different, locally administered address (locally administered bit set in the first octet); afterwards it returns to the cloned stable MAC [I: transient behaviour not yet observed on this phone] |
 | 5 | `wpa_cli -i wlp1s0 list_networks`, then `wpa_cli -i wlp1s0 get_network <id> bgscan` | `bgscan="simple:30:-65:300"` on a multi-AP ESS, or `bgscan="simple:30:-70:86400"` when only one BSSID is known [I: read from the live supplicant network block, not yet confirmed on this phone] |
 | 6 | `iw dev wlp1s0 link`, then `iw dev wlp1s0 scan` and `iw dev wlp1s0 scan dump \| grep -c '^BSS'` | `link` shows connected; the scan succeeds while associated and lists BSSs, including other APs of the same SSID (unassociated scanning already proven [V: WIFI-BT-M5-PLAN §7.3 R4]) |
 | 7 | Two APs, same SSID, different BSSIDs; phone on AP1 (`wpa_cli -i wlp1s0 status` shows `bssid=<AP1>`). Trigger by moving the phone or `wpa_cli -i wlp1s0 roam <BSSID-of-AP2>` [I: ctrl-iface ROAM command], with `ping -i 0.2 <gateway>` running | Within ~2 s `wpa_cli -i wlp1s0 status` shows `bssid=<AP2>` and `iw dev wlp1s0 link` shows `Connected to <AP2>`; the ping loses at most ~5 consecutive packets (≈1 s handover gap). Stop: loss > 30 s or `CTRL-EVENT-DISCONNECTED` in the wpa_supplicant log → remove the conf file, `nmcli general reload conf`, re-associate, report |
-| 8 | `journalctl -k -b \| grep -i 'roam event\|beacon'` | On AP loss: `ath11k ... event roam vdev 0 reason 0x00000002` (BEACON_MISS) plus beacon-loss handling; no "ignoring not implemented roam event reason" lines during normal roaming (those would mean the firmware suggested a roam and the driver dropped it, §2) |
+| 8 | `journalctl -k -b \| grep -i 'roam event\|beacon'` | Prerequisite: the roam-event line is `ath11k_dbg(..., ATH11K_DBG_WMI, ...)`, printed only when the ath11k module `debug_mask` includes `ATH11K_DBG_WMI` (0x2); the parameter defaults to 0, so set e.g. `options ath11k debug_mask=0x2` in `/etc/modprobe.d/` and reload the module first [V: ath11k `core.c`: `unsigned int ath11k_debug_mask; module_param_named(debug_mask, ath11k_debug_mask, uint, 0644);` defaults to 0; `debug.h`: `ATH11K_DBG_WMI = 0x2`; fetched 2026-12-11]. With the mask set, on AP loss expect `ath11k ... event roam vdev 0 reason 0x00000002` (BEACON_MISS) plus beacon-loss handling; without it expect no ath11k debug lines at all and read wpa_supplicant's `CTRL-EVENT-BEACON-LOSS`/`CTRL-EVENT-DISCONNECTED` instead. Either way: no "ignoring not implemented roam event reason" lines during normal roaming (those would mean the firmware suggested a roam and the driver dropped it, §2) |
 | 9 | `iw reg get` | `country DK: DFS-ETSI` [V: WIFI-BT-M5-PLAN §7.3 R4] — unchanged |
 | 10 | `journalctl -b \| grep -i 'wpa_supplicant.*\(neighbor\|RRM\|BSS-TM\)'` | By default (NM sets no ieee80211k/v flags, §3) expect no neighbor-report/RRM lines; if a profile later enables them, expect them during bgscan [I] |
 
