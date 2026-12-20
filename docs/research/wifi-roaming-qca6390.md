@@ -60,15 +60,10 @@ low host memory on old WLAN.HST firmware); neither affects roaming [V].
   mac80211 takes the hardware-scan branch and calls `drv_hw_scan`
   (`K/net/mac80211/driver-ops.h`), i.e. `ath11k_mac_op_hw_scan`, which sends
   `WMI_START_SCAN_CMDID` — the firmware does the RF work, not mac80211. The
-  software-scan branch (`ieee80211_start_sw_scan`, taken at
-  `K/net/mac80211/scan.c:519` only when the driver has no `.hw_scan`, parking
-  the vif off-channel via `ieee80211_offchannel_stop_vifs`/
-  `ieee80211_offchannel_return` at `scan.c:583,1070,1080`) is NOT used for
-  ath11k [V: `__ieee80211_start_scan` in torvalds/linux master
-  `net/mac80211/scan.c`: `if (hw_scan) rc = drv_hw_scan(local, sdata,
-  local->hw_scan_req); else rc = ieee80211_start_sw_scan(local);` — fetched
-  2026-12-11]. Scans while associated are therefore possible, with
-  off-channel probe TX covered by `WIPHY_FLAG_OFFCHAN_TX`.
+  software-scan branch calls `ieee80211_start_sw_scan(local, sdata)`
+  in the `else` branch [V: `K/net/mac80211/scan.c:880-882`].
+  Scans while associated are possible [V: coordinator phone check
+  2026-12-20, scan dump listed 21 BSS while associated].
 - [V] QCA6390-specific: when the firmware advertises service bit 357
   `WMI_TLV_SERVICE_SUPPORT_11D_FOR_HOST_SCAN`
   (`K/drivers/net/wireless/ath/ath11k/wmi.h:2142`), the driver sends
@@ -79,13 +74,8 @@ low host memory on old WLAN.HST firmware); neither affects roaming [V].
   through the mailing list:
   https://lkml.kernel.org/linux-wireless/20220106071812.GA3897@kili/T/
   ("[PATCH v3 0/3] ath11k: add 11d scan offload support for QCA6390/WCN6855");
-  the PREPARING-state condition is the later mainline form, see the ath-next
-  sync patch at
-  http://lists.infradead.org/pipermail/lede-commits/2023-April/017915.html
-  [V: upstream mainline `ath11k_mac_op_hw_scan` contains `if (ar->state_11d
-  == ATH11K_11D_PREPARING &&
-  test_bit(WMI_TLV_SERVICE_SUPPORT_11D_FOR_HOST_SCAN, ar->ab->wmi_ab.svc_map))
-  ath11k_mac_11d_scan_start(ar, arvif->vdev_id);` — patch fetched 2026-12-11].
+  the PREPARING-state condition is present in the local tree
+  [V: `K/drivers/net/wireless/ath/ath11k/mac.c:4219-4222`].
 
 ### Roaming: host-driven, not firmware-offloaded
 
@@ -299,12 +289,8 @@ ipv4.route-metric=100
 ipv6.route-metric=100
 ```
 
-Plus one per-profile command (autoconnect-priority is not a conf.d key,
-§4), run once for each Wi-Fi profile:
-
-```sh
-nmcli connection modify <wifi-profile> connection.autoconnect-priority 10
-```
+The per-profile autoconnect priority is set during the owner-gated
+installation below (autoconnect-priority is a profile property, §4).
 
 Priority rule vs the future mobile-data (GSM) bearer: keep the GSM
 profile's autoconnect-priority at or below 0 and set
@@ -336,18 +322,91 @@ nmcli instead.
 
 ## 7. Phone checks (owner-run later), with expected output
 
+[V: coordinator phone check 2026-12-20] On the daily kernel before
+installation, power save was on, the regulatory domain was DK (DFS-ETSI),
+an associated scan listed 21 BSS, the debug mask was 0, and the Wi-Fi
+default route had metric 600.
+
+### Installation and rollback (owner-gated)
+
+[I] Run from a local root console so Wi-Fi reconnection cannot interrupt
+the procedure. Prepare the exact §6 ini content at
+`/tmp/zz-omamobile-instantnoodlep-wifi-roaming.conf` on the phone with the
+owner's go. Select the active Wi-Fi profile UUID locally and substitute it
+for the placeholder below. Keep all identifiers private.
+
+```sh
+profile='<wifi-profile-uuid>'
+conf=/etc/NetworkManager/conf.d/zz-omamobile-instantnoodlep-wifi-roaming.conf
+old_priority=$(nmcli -g connection.autoconnect-priority connection show uuid "$profile")
+test -n "$old_priority" && test ! -e "$conf"
+```
+
+Expect [I]: an existing profile priority and exit status 0. Stop if the
+profile lookup fails or the destination already exists. With explicit
+owner go for the configuration and profile writes:
+
+```sh
+test ! -e "$conf" &&
+  install -m 0644 /tmp/zz-omamobile-instantnoodlep-wifi-roaming.conf "$conf" &&
+  nmcli connection modify uuid "$profile" connection.autoconnect-priority 10 &&
+  nmcli general reload conf &&
+  nmcli connection up uuid "$profile" ifname wlp1s0
+```
+
+Expect [I]: exit status 0, Wi-Fi re-associated, checks 1–3 pass when the
+profile leaves cloned MAC, power save and route metrics at their default
+values. Stop on any command failure, loss of association or failed
+regression check. Rollback/uninstall (explicit owner go, using the same
+shell variables, only if this procedure created the file):
+
+```sh
+rm -f -- "$conf" &&
+  nmcli connection modify uuid "$profile" connection.autoconnect-priority "$old_priority" &&
+  nmcli general reload conf &&
+  nmcli connection up uuid "$profile" ifname wlp1s0
+```
+
+Expect [I]: Wi-Fi re-associated with the previous profile priority and
+configuration. Stop on failure and report. This procedure changes rootfs
+configuration only; B5 remains a separate owner-gated step after any
+future boot_b flash.
+
+### Verification
+
+[I] Expected outputs below are acceptance criteria unless individually
+marked [V]. Keep addresses and raw logs private.
+
 | # | Command (as root on the phone) | Expected output |
 | --- | --- | --- |
 | 1 | `NetworkManager --print-config \| grep -A5 'omamobile-instantnoodlep-wifi'` | Both sections with the keys from §6; no "unknown key" warnings |
-| 2 | `nmcli -g 802-11-wireless.cloned-mac-address,802-11-wireless.powersave,ipv4.route-metric connection show <wifi-con>` and `nmcli -g connection.autoconnect-priority connection show <wifi-con>`; effective values from `ip -4 route show default` and `ip link show wlp1s0` (check 4) | The profile's own values only: cloned-mac-address unset (empty), `0`, `0`, and `10`. `nmcli connection show` does not print the conf.d `[connection-*]` defaults — they apply only because the profile leaves those properties unset [V: NetworkManager.conf(5), CONNECTION SECTION: the per-profile value is the special "fall back to the conf default" value, usually empty or 0] — so `stable` and `100` are NOT printed here; the effective values are `default via ... metric 100` in `ip -4 route` and the stable MAC on `wlp1s0` |
+| 2 | `nmcli -g 802-11-wireless.cloned-mac-address,802-11-wireless.powersave,ipv4.route-metric connection show <wifi-con>` and `nmcli -g connection.autoconnect-priority connection show <wifi-con>`; effective values from `ip -4 route show default` and the associated MAC comparison below (check 4) | Profile values: cloned-mac-address unset (empty), `0`, `-1`, and `10`. [V: nm-settings-nmcli(5), ipv4.route-metric: -1 is automatic; 0 is an explicit IPv4 metric. NetworkManager.conf(5), CONNECTION SECTION: defaults apply to property-specific unset values.] Expect [I] `default via ... metric 100` on Wi-Fi and a stable associated MAC. |
 | 3 | `iw dev wlp1s0 get power_save` | `Power save: on` — unchanged by this proposal; regression check against PR #153 |
-| 4 | Note the MAC in `ip link show wlp1s0`; run `nmcli device wifi rescan` and poll `ip link show wlp1s0` during the scan | During the scan the interface MAC is a different, locally administered address (locally administered bit set in the first octet); afterwards it returns to the cloned stable MAC [I: transient behaviour not yet observed on this phone] |
+| 4 | While associated, compare the MAC in `ip link show wlp1s0` before and after `nmcli device wifi rescan`, and across the handover in check 7. Check scan privacy separately using probe requests observed by an external monitor during a scan when the phone is already unassociated. | [I] The associated MAC should remain stable for the same profile. An associated scan need not visibly change the interface address; a scan-time address is a separate observation. [I] For an unassociated scan expect randomized, locally administered probe source addresses, consistent with the documented setting [V: NetworkManager.conf(5), wifi.scan-rand-mac-address]. Record comparisons only. |
 | 5 | `wpa_cli -i wlp1s0 list_networks`, then `wpa_cli -i wlp1s0 get_network <id> bgscan` | `bgscan="simple:30:-65:300"` on a multi-AP ESS, or `bgscan="simple:30:-70:86400"` when only one BSSID is known [I: read from the live supplicant network block, not yet confirmed on this phone] |
 | 6 | `iw dev wlp1s0 link`, then `iw dev wlp1s0 scan` and `iw dev wlp1s0 scan dump \| grep -c '^BSS'` | `link` shows connected; the scan succeeds while associated and lists BSSs, including other APs of the same SSID (unassociated scanning already proven [V: WIFI-BT-M5-PLAN §7.3 R4]) |
-| 7 | Two APs, same SSID, different BSSIDs; phone on AP1 (`wpa_cli -i wlp1s0 status` shows `bssid=<AP1>`). Trigger by moving the phone or `wpa_cli -i wlp1s0 roam <BSSID-of-AP2>` [I: ctrl-iface ROAM command], with `ping -i 0.2 <gateway>` running | Within ~2 s `wpa_cli -i wlp1s0 status` shows `bssid=<AP2>` and `iw dev wlp1s0 link` shows `Connected to <AP2>`; the ping loses at most ~5 consecutive packets (≈1 s handover gap). Stop: loss > 30 s or `CTRL-EVENT-DISCONNECTED` in the wpa_supplicant log → remove the conf file, `nmcli general reload conf`, re-associate, report |
-| 8 | `journalctl -k -b \| grep -i 'roam event\|beacon'` | Prerequisite: the roam-event line is `ath11k_dbg(..., ATH11K_DBG_WMI, ...)`, printed only when the ath11k module `debug_mask` includes `ATH11K_DBG_WMI` (0x2); the parameter defaults to 0, so set e.g. `options ath11k debug_mask=0x2` in `/etc/modprobe.d/` and reload the module first [V: ath11k `core.c`: `unsigned int ath11k_debug_mask; module_param_named(debug_mask, ath11k_debug_mask, uint, 0644);` defaults to 0; `debug.h`: `ATH11K_DBG_WMI = 0x2`; fetched 2026-12-11]. With the mask set, on AP loss expect `ath11k ... event roam vdev 0 reason 0x00000002` (BEACON_MISS) plus beacon-loss handling; without it expect no ath11k debug lines at all and read wpa_supplicant's `CTRL-EVENT-BEACON-LOSS`/`CTRL-EVENT-DISCONNECTED` instead. Either way: no "ignoring not implemented roam event reason" lines during normal roaming (those would mean the firmware suggested a roam and the driver dropped it, §2) |
+| 7 | Two APs, same SSID, different BSSIDs; phone on AP1 (`wpa_cli -i wlp1s0 status` shows `bssid=<AP1>`). Trigger by moving the phone, with `ping -i 0.2 <gateway>` running | Within ~2 s `wpa_cli -i wlp1s0 status` shows `bssid=<AP2>` and `iw dev wlp1s0 link` shows `Connected to <AP2>`; the ping loses at most ~5 consecutive packets (≈1 s handover gap). Stop: loss > 30 s or `CTRL-EVENT-DISCONNECTED` in the wpa_supplicant log → run the owner-gated rollback above and report |
+| 8 | During AP loss, `journalctl -b -u wpa_supplicant -u NetworkManager` (look for beacon-loss or disconnect events); also `journalctl -k -b \| grep -i 'event roam\|beacon\|ignoring not implemented roam event reason'` | [I] On the daily kernel expect supplicant `CTRL-EVENT-BEACON-LOSS` / `CTRL-EVENT-DISCONNECTED` or corresponding NetworkManager disconnect logs. [V: daily kernel build config, coordinator 2026-12-20] `# CONFIG_ATH11K_DEBUG is not set`; `__ath11k_dbg` is an empty stub without that option (`K/drivers/net/wireless/ath/ath11k/debug.h:88-110`). Only on a kernel built with `CONFIG_ATH11K_DEBUG=y` and WMI debug enabled (mask includes 0x2), expect [I] `ath11k ... event roam vdev <id> reason 0x00000002 rssi <n>` on a firmware beacon-miss event [V: `wmi.c:7930-7932`, `wmi.h:5026-5034`]. During normal roaming, watch for the warning about unimplemented roam reasons (§2). |
 | 9 | `iw reg get` | `country DK: DFS-ETSI` [V: WIFI-BT-M5-PLAN §7.3 R4] — unchanged |
 | 10 | `journalctl -b \| grep -i 'wpa_supplicant.*\(neighbor\|RRM\|BSS-TM\)'` | By default (NM sets no ieee80211k/v flags, §3) expect no neighbor-report/RRM lines; if a profile later enables them, expect them during bgscan [I] |
+
+Optional debug route for check 8, only on an already running kernel
+built with `CONFIG_ATH11K_DEBUG=y`. [V: ath11k `core.c:22-25` and
+`debug.h:15`] The runtime parameter has mode 0644 and WMI uses bit 0x2.
+With owner go for the runtime write (root console):
+
+```sh
+mask=/sys/module/ath11k/parameters/debug_mask
+old_mask=$(cat "$mask") &&
+  test -n "$old_mask" &&
+  printf '%s\n' "$((old_mask | 0x2))" > "$mask" &&
+  cat "$mask"
+```
+
+Expect [I]: readback includes bit 0x2. Stop if the initial read fails,
+the kernel lacks debug support, or the write/readback fails.
+Rollback with owner go: `printf '%s\n' "$old_mask" > "$mask" && cat "$mask"`.
+Expect [I]: original mask restored; stop and report if restoration fails.
 
 ## 8. Open questions
 
