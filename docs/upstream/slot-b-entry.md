@@ -30,7 +30,8 @@ and the way back (stock restored on slot A first, or the owner's written
 acceptance of buttons-only recovery); it runs by hand, once per install of
 slot B's boot image, never from a service or at boot. The machine-readable
 form of the same entry is the `SLOT_B_MARK` line [V: `UP/docs/RELEASES.md:86`].
-Proposed text, in upstream's voice:
+Proposed text, in upstream's voice — except the sector list, which is this
+phone's, not the §3.1 template's (see §3):
 
 > - **OnePlus 8 Pro (`instantnoodlep`, SM8250): the slot-B mark.** On this
 >   phone the slot flags are GPT attributes of `boot_a`/`boot_b` on LUN
@@ -82,6 +83,9 @@ UFS_RW_LUNS=sde
 SLOT_B_MARK="sde boot_b 1 3 655356 655359"
 ```
 
+The syntax is upstream's; the four LBA values are this phone's, not the
+§3.1 template's `1, 2, last-1, last` — see §3.
+
 - `UFS_RW_LUNS` — optional, disk names `sdb` to `sdz` only, validated at
   `UP/bin/omamobile:155-156` and packed as `/etc/omamobile-ufs-rw-luns`
   (`UP/bin/omamobile:646-647`); the init guards each named LUN like `sda`
@@ -100,7 +104,58 @@ SLOT_B_MARK="sde boot_b 1 3 655356 655359"
   `device.conf:92` carries `#SLOT_B_MARK=TODO` with the known values in its
   comment [V: `device.conf:91-92`].
 
-## 3. Our tool vs upstream `tools/mark-slot-b`
+## 3. Mismatch with the §3.1 template: the LBAs this phone actually needs
+
+Upstream's definition of the entry fixes the sector list: the §3.1
+Qualcomm bullet has the entry name "the device, the LUN, the sectors (LBAs
+1, 2, last-1 and last), the attribute bit and the CRCs it rewrites", and
+`AGENTS.md` repeats "the LUN, the four sectors (LBAs 1, 2, last-1 and
+last), the attribute bit and the CRCs it rewrites" [V: both quotes read
+in `UP/CONTRIBUTING.md` §3.1 and `UP/AGENTS.md` §1 at `4570f1cf`; cited
+above as `UP/CONTRIBUTING.md:60`, `UP/AGENTS.md:14`]. The template's
+P_ENT and B_ENT are 2 and last-1: it presumes the slot-B boot partition's
+entry sits in the first sector of each entry array.
+
+That presumption does not hold on this phone:
+
+- `sde` has 4096-byte sectors and 96 entries of 128 bytes, so one entry
+  sector holds 32 entries; the primary array is LBA 2-4, the backup array
+  LBA 655355-655357, and the backup header is at last LBA 655359 [V:
+  `BRINGUP-M1b-PLAN.md:43-44`; `tools/instantnoodlep-slot-b-mark:24-25`].
+- `boot_b` is entry 34 (`sde35`) [V: `BRINGUP-M1b-PLAN.md:49`;
+  `tools/instantnoodlep-slot-b-mark:28`]. Entry 34 starts at byte
+  34·128 = 4352 of the entry array and ⌊4352/4096⌋ = 1, so it lives in the
+  second entry sector of each array, not the first [V: derived from
+  `tools/instantnoodlep-slot-b-mark:31,53-56` (`entry_location`), same
+  constants as above].
+- The four sectors the entry must name here are therefore P_HDR 1,
+  P_ENT 2+1 = 3, B_ENT 655355+1 = 655356 and B_HDR last = 655359 [V:
+  `BRINGUP-M1b-PLAN.md:51-53,123-125`;
+  `tools/instantnoodlep-slot-b-mark:53-56,91-94`] — not the template's
+  1, 2, last-1, last.
+
+| Sector | §3.1 / AGENTS.md template | This phone (`sde`) | Why they differ |
+| --- | --- | --- | --- |
+| P_HDR | 1 | 1 | same |
+| P_ENT | 2 | 3 | entry 34 sits in the second primary entry sector (4096-byte sectors, 32 entries per sector) |
+| B_ENT | last-1 = 655358 | 655356 (= last-3) | same offset within the backup array (655355-655357) |
+| B_HDR | last = 655359 | 655359 | same |
+
+So the entry in §1 and the `SLOT_B_MARK` line in §2 are not in upstream's
+exact form: the descriptor syntax `LUN PART P_HDR P_ENT B_ENT B_HDR` [V:
+`UP/docs/RELEASES.md:86`] already lets a device name its actual LBAs, and
+`tools/mark-slot-b` refuses a disk whose `boot_b` entry sectors differ from
+the descriptor's P_ENT/B_ENT [V: `UP/tools/mark-slot-b` `main()`, `plan()`],
+but the §3.1/`AGENTS.md` prose pins the list at 1, 2, last-1, last.
+
+**Question proposed for upstream (#808):** should the §3.1 entry format
+name the four LBAs the device actually needs — as the `SLOT_B_MARK`
+descriptor already does — instead of the fixed "LBAs 1, 2, last-1 and
+last", so that a device whose boot-partition entry falls outside the
+first entry sector (here entry 34, at 4096-byte sectors) can carry an
+entry without contradicting the template?
+
+## 4. Our tool vs upstream `tools/mark-slot-b`
 
 Purpose of both: set attribute bit 54 (successful) on `boot_b` in both GPT
 copies of the boot LUN, recompute the entry-array CRC and both header CRCs,
@@ -157,7 +212,7 @@ entry exists"]. Until the entry lands, the tool refuses this phone (no
 records the same refusal for enchilada], so ours remains the working path
 locally under the owner's per-step go.
 
-## 4. The mark must run after every `boot_b` write (recorded experience)
+## 5. The mark must run after every `boot_b` write (recorded experience)
 
 - [V] Every `fastboot flash boot_b` (and `erase boot_b`, and
   `--set-active=b`) clears `slot-successful:b` and resets the retry count to
