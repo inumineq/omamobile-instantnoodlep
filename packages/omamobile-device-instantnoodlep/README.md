@@ -82,3 +82,7 @@ its owner-gated PM-PLAN step passes, and do not assume an IRQ or sysfs device
 name before discovery. The global automatic-sleep switch is the upstream
 `auto-sleep-default` marker, which stays absent until the required wake
 matrix passes. [I: sysfs paths and end-to-end wake behavior remain unmeasured.]
+
+## Version 0.0.11
+
+- The Bluetooth public-address unit now starts for the controller only (`ENV{DEVTYPE}=="host"`), not for every per-connection hciN:M device.
